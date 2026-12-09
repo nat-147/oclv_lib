@@ -146,9 +146,8 @@ def infer_model_type(model_name: str) -> str:
     if model_name in [
         "slot-attention",
         "monet",
-        "monet-velocity",
-        "sa-velocity",
-        "tf-velocity",
+        "mon-v",
+        "sa-v",
         "genesis",
         "space",
         "monet-big-decoder",
@@ -170,9 +169,12 @@ def load_best_model(checkpoint_path: Union[Path, str]):
     return train_state["best_model"]
 
 
+
 class HungarianMatcher(nn.Module):
-    def __init__(self, num_slots):
+    def __init__(self, num_slots, cost: str = "cosine"):
         super().__init__()
+        assert cost in ("cosine", "l2"), cost
+        self.cost = cost  # "cosine": 1 - cos(prev, curr); "l2": ||prev - curr||_2
 
         perms = torch.tensor(
             list(itertools.permutations(range(num_slots))),
@@ -197,14 +199,39 @@ class HungarianMatcher(nn.Module):
 
         return matched
 
+    def step(self, slots):
+        """Like forward, but also returns the permutation (B, N) with matched = slots[b, perm[b]]."""
+        B, N, _ = slots.shape
+        if self.prev_slots is None:
+            self.prev_slots = slots.detach()
+            return slots, torch.arange(N, device=slots.device).expand(B, N)
+        perm = self.best_perm(self.prev_slots, slots)
+        matched = torch.gather(slots, 1, perm.unsqueeze(-1).expand_as(slots))
+        self.prev_slots = matched.detach()
+        return matched, perm
+
+    def cost_matrix(self, prev_slots, curr_slots):
+        """(B, N, N) pairwise cost between prev slot i and curr slot j."""
+        if self.cost == "l2":
+            return torch.cdist(prev_slots, curr_slots, p=2)
+        prev = F.normalize(prev_slots, dim=-1)
+        curr = F.normalize(curr_slots, dim=-1)
+        return 1 - torch.bmm(prev, curr.transpose(1, 2))
+
+    def best_perm(self, prev_slots, curr_slots):
+        """Permutation (B, N) of curr_slots that minimises the summed cost (self.cost) to prev_slots."""
+        N = curr_slots.shape[1]
+        cost = self.cost_matrix(prev_slots, curr_slots)            # (B, N, N)
+        perms = self.perms.to(cost.device)
+        rows = torch.arange(N, device=cost.device)
+        perm_cost = cost[:, rows[None, :], perms].sum(-1)          # (B, N!)
+        return perms[perm_cost.argmin(-1)]                         # (B, N)
+
     def match(self, prev_slots, curr_slots):
 
         B, N, D = curr_slots.shape
 
-        prev = F.normalize(prev_slots, dim=-1)
-        curr = F.normalize(curr_slots, dim=-1)
-
-        cost = 1 - torch.bmm(prev, curr.transpose(1, 2))
+        cost = self.cost_matrix(prev_slots, curr_slots)
         # cost : (B,N,N)
 
         perms = self.perms.to(cost.device)

@@ -9,87 +9,94 @@ from velocity_extraction.data import *
 from utils.viz import make_recon_img
 
 
-def ocv(model, images, gt_vs=None):
-    T, C, H, W = images.shape
+def _match_fg_slots(model, zs, masks):
+    """MONet: hungarian-match foreground slots (1..K-1) frame to frame, same as MonetVelocity.forward, and apply
+    the permutation to zs AND masks so each slot keeps its own mask. zs: (1, T, K, D), masks: (T, K, H, W)."""
+    model.hungarian_matcher.reset()
+    zs, masks = zs.clone(), masks.clone()
+    for t in range(zs.shape[1]):
+        _, p = model.hungarian_matcher.step(zs[:, t, 1:])  # p: (1, K-1)
+        zs[:, t, 1:] = zs[:, t, 1:][:, p[0]]
+        masks[t, 1:] = masks[t, 1:][p[0]]
+    return zs, masks
 
-    i1, i2, i3 = get_i1_i2_i3(images) # (1, T//2, C, H, W)
 
-    if model.name == "monet-velocity":
-        log_masks = model._attention_process(images)  # (T, K = num slots, H, W)
-        masks = log_masks.exp()
-        zs = model._encode(images, log_masks)[-1]
-        zs = zs.unsqueeze(0) # (1, T, K, D)
+def _match_slots_batched(model, zs, masks=None):
+    """Frame-to-frame Hungarian matching for a batch of videos, as in the model forward. zs: (B, T, K, D).
+    MONet: only foreground slots 1..K-1 are matched and the same permutation is applied to masks (B, T, K, H, W)."""
+    model.hungarian_matcher.reset()
+    zs = zs.clone()
+    if model.name != "mon-v":
+        for t in range(zs.shape[1]):
+            zs[:, t] = model.hungarian_matcher(zs[:, t])
+        return zs, masks
+    masks = masks.clone()
+    for t in range(zs.shape[1]):
+        _, p = model.hungarian_matcher.step(zs[:, t, 1:])                               # (B, K-1)
+        zs[:, t, 1:] = torch.gather(zs[:, t, 1:], 1, p[..., None].expand(-1, -1, zs.shape[-1]))
+        masks[:, t, 1:] = torch.gather(masks[:, t, 1:], 1, p[..., None, None].expand(-1, -1, *masks.shape[-2:]))
+    return zs, masks
 
-    elif model.name == "sa-velocity":
-        zs = model.encoder_process(images.unsqueeze(0))
 
+def output(model, images, n_img=0):
+    """Velocities for a batch of videos images (B, T, C, H, W) in one forward pass.
+    Returns (true_pred_imgs, pred_vs): pred_vs (B, T//2, K', 2); true_pred_imgs = [i1, i2, i3, (recon,) pred], each
+    (n_img, T//2, C, H, W), computed only for the first n_img videos (None if n_img == 0)."""
+    B, T, C, H, W = images.shape
+    masks = None
+    if model.name == "mon-v":
+        x = images.flatten(0, 1)
+        log_masks = model._attention_process(x)                                         # (B*T, K, H, W)
+        masks = log_masks.exp().unflatten(0, (B, T))
+        zs = model._encode(x, log_masks)[-1].unflatten(0, (B, T))                       # posterior means (B, T, K, D)
+    elif model.name == "sa-v":
+        zs = model.encoder_process(images)
     else:
-        zh = model.autoencoder.encoder(images)
-        if model.autoencoder.vae:
-            enc_out = zh
-            zs = enc_out[:,:,0:model.args.slot_dim]
-        zs = zs.usqueeze(0)
+        raise NotImplementedError(model.name)
 
     if model.hungarian_matching:
-            model.hungarian_matcher.reset()
-            for t in range(T):
-                zs[:,t,] = model.hungarian_matcher(zs[:,t,])
+        zs, masks = _match_slots_batched(model, zs, masks)
 
+    zall = zs
+    if model.name == "mon-v":
+        zs = zs[:, :, 1:, :]
+    z1, z2 = zs[:, :-1:2], zs[:, 1:-1:2]
+    pred_vs = model.vel_extractor.pooled_v(z1, z2).expand(-1, -1, zs.shape[-2], -1)   # (B, T//2, K', 2)
 
-    if model.name == "monet-velocity":
-        z1, z2, z3, bg = zs[:,:-1:2,1:,:], zs[:,1:-1:2,1:,:], zs[:,2::2,:,:], zs[:,2::2,:1,:]
-    else:
-        z1, z2, z3 = zs[:,:-1:2,:,:], zs[:,1:-1:2,:,:], zs[:,2::2,:,:]
-
-    zm = zs.mean(dim=-2, keepdim=True)
-    zm1, zm2 = zm[:,0:-1:2,:,:], zm[:,1:-1:2,:,:]
-
-    pred_vs = model.vel_extractor.encode(zm1, zm2).expand(-1,-1, zs.shape[-2], -1)  # (1, T//2, K, 2)
-    
-    pred_z3 = model.vel_extractor.decode(pred_vs, z2)
-
-    recon_imgs = None
-
-    if model.name == "monet-velocity":
-        pred_z3 = torch.cat([bg,pred_z3], dim=-2) # (1, T//2,)
-
-        slots, _ = model._decode(pred_z3.squeeze(0)) # (T//2, K, C, H, W)
-        pred_imgs = make_recon_img(slots, masks[2::2].unsqueeze(-3)).unsqueeze(0) # (1, T//2, C, H, W)
-
-        slots, _ = model._decode(z3.squeeze(0)) # (T//2, K, C, H, W)
-        recon_imgs = make_recon_img(slots, masks[2::2].unsqueeze(-3)).unsqueeze(0) # (1, T//2, C, H, W)
-
-    elif model.name == "sa-velocity":
-        pred_imgs = model.decoder_process(pred_z3)[0]
-        recon_imgs = model.decoder_process(z3)[0]
-
-    else:
-        pred_imgs = model.autoencoder.decoder(pred_z3.squeeze(0)).unsqueeze(0)
-
-    if recon_imgs is not None:
+    true_pred_imgs = None
+    if n_img > 0:
+        n = min(n_img, B)
+        pred_z3 = model.vel_extractor.decode(pred_vs[:n], z2[:n])
+        i1, i2, i3 = images[:n, :-1:2], images[:n, 1::2], images[:n, 2::2]
+        if model.name == "mon-v":
+            z3 = zall[:n, 2::2]                                                         # all slots incl. background
+            pred_z3 = torch.cat([z3[:, :, :1], pred_z3], dim=-2)
+            m3 = masks[:n, 2::2].flatten(0, 1).unsqueeze(-3)                             # (n*N, K, 1, H, W)
+            slots, _ = model._decode(pred_z3.flatten(0, 1))
+            pred_imgs = make_recon_img(slots, m3).unflatten(0, (n, -1))
+            slots, _ = model._decode(z3.flatten(0, 1))
+            recon_imgs = make_recon_img(slots, m3).unflatten(0, (n, -1))
+        else:
+            z3 = zall[:n, 2::2]
+            pred_imgs = model.decoder_process(pred_z3)[0]
+            recon_imgs = model.decoder_process(z3)[0]
         true_pred_imgs = [i1, i2, i3, recon_imgs, pred_imgs]
-    else:
-        true_pred_imgs = [i1, i2, i3, pred_imgs]
-
-    pred_vs = pred_vs.squeeze(0) # (T//2, K, 2)
-
     return true_pred_imgs, pred_vs
 
-def ocv_pairs(model, images, gt_vs=None):
+
+def output_pairs(model, images, gt_vs=None):
     T, C, H, W = images.shape
 
     i1, i2 = get_i1_i2(images) # (1, T-1, C, H, W)
 
-    if model.name == "monet-velocity":
+    if model.name == "mon-v":
         log_masks = model._attention_process(images)  # (T, K = num slots, H, W)
         masks = log_masks.exp()
         zs = model._encode(images, log_masks)[-1]
         zs = zs.unsqueeze(0) # (1, T, K, D)
 
         if model.hungarian_matching:
-            model.hungarian_matcher.reset()
-            for t in range(T):
-                zs[:,t,1:] = model.hungarian_matcher(zs[:,t,1:])
+            zs, masks = _match_fg_slots(model, zs, masks)
 
         z1, z2, bg = zs[:,:-1,1:,:], zs[:,1:,1:,:], zs[:,1:,:1,:]
 
@@ -101,7 +108,7 @@ def ocv_pairs(model, images, gt_vs=None):
         slots, _ = model._decode(pred_z2.squeeze(0)) # (T//2, K, C, H, W)
         pred_imgs = make_recon_img(slots, masks[1:].unsqueeze(-3)).unsqueeze(0) # (1, T//2, C, H, W)
 
-    elif model.name == "sa-velocity":
+    elif model.name == "sa-v":
         encoded = model.encoder(images)
         encoded = encoded.permute(0, 2, 1)
         encoded = encoded.unsqueeze(0)
@@ -156,100 +163,56 @@ def ocv_pairs(model, images, gt_vs=None):
     return true_pred_imgs, pred_vs
 
 
-def save_figures_ocvelocity(wandb_run, model, train_dataset, test_dataset, pred_space_plot, pred_images_plot, pred_loops_plot, step):
+def save_figures(wandb_run, model, train_dataset, test_dataset, pred_space_plot, pred_images_plot, pred_loops_plot, step):
     model.eval()
     log = dict()
 
     axes_col = 5
 
-    fig1, axes1 = plt.subplots(
-        4, axes_col,
-        figsize=(13, 10),
-        constrained_layout=True,
-    )
-    fig1.suptitle('training set images')
-    axes1 = axes1.flatten()
-
-    train_gt_velocities = []
-    train_predicted_velocities = []
-    train_colors = []
-
     sample_num = 800
-    for i in range(sample_num):
+    chunk = 16
+
+    def collect(dataset, title):
+        fig, axes = plt.subplots(4, axes_col, figsize=(13, 10), constrained_layout=True)
+        fig.suptitle(title)
+        axes = axes.flatten()
+        n_rows = len(axes) // axes_col
+        gts, preds, colors = [], [], []
+        drawn = 0
+
+        def draw(true_pred_imgs, b):
+            nonlocal drawn
+            rand_ind = np.random.randint(0, true_pred_imgs[0].shape[1], size=(1,))[0]
+            for j in range(axes_col):
+                axes[axes_col*drawn + j].imshow(true_pred_imgs[j][b, rand_ind].permute(1, 2, 0).detach().cpu().numpy(), vmin=0.0, vmax=1.0)
+                axes[axes_col*drawn + j].set_title(f"true i{min(j+1, 3)}" if j < 3 else f"pred i{min(axes_col-1, 3)}")
+                if j == 0: axes[axes_col*drawn + j].set_ylabel(f"sample {drawn+1}", fontsize=12, rotation=90, labelpad=15)
+                if j == 3 and axes_col > 4: axes[axes_col*drawn + j].set_title(f"recon i{j}")
+            drawn += 1
+
+        indices = np.random.randint(0, len(dataset), size=(sample_num,))
         with torch.no_grad():
-            index = np.random.randint(0, len(train_dataset), size=(1,))[0]
-            images, gt_vs = train_dataset[index]
-            images = images[:,:3].cuda()
+            if model.use_input_pairs:   # rarely used path: one video at a time
+                for index in indices:
+                    images, gt_vs = dataset[index]
+                    true_pred_imgs, pred_vs = output_pairs(model, images[:, :3].cuda(), gt_vs)
+                    gts.append(gt_vs.cpu().numpy()); preds.append(pred_vs.cpu().numpy()); colors.append(dataset.cmap(gt_vs.cpu()))
+                    if drawn < n_rows: draw(true_pred_imgs, 0)
+            else:
+                for c0 in range(0, sample_num, chunk):
+                    items = [dataset[int(i)] for i in indices[c0:c0 + chunk]]
+                    images = torch.stack([it[0][:, :3] for it in items]).cuda()
+                    true_pred_imgs, pred_vs = output(model, images, n_img=n_rows - drawn)
+                    for b, (_, gt_vs) in enumerate(items):
+                        gt_vs = gt_vs[::2, :]
+                        gts.append(gt_vs.cpu().numpy()); preds.append(pred_vs[b].cpu().numpy()); colors.append(dataset.cmap(gt_vs.cpu()))
+                        if true_pred_imgs is not None and b < true_pred_imgs[0].shape[0]:
+                            draw(true_pred_imgs, b)
+        return fig, gts, preds, colors
 
-            true_pred_imgs, pred_vs = (
-                ocv_pairs(model, images, gt_vs)
-                if model.use_input_pairs
-                else
-                ocv(model, images, gt_vs)
-            )
-            if not model.use_input_pairs:
-                gt_vs = gt_vs[::2, :]
-
-            train_gt_velocities.append(gt_vs.cpu().numpy())
-            train_predicted_velocities.append(pred_vs.cpu().numpy())
-            train_colors.append(train_dataset.cmap(gt_vs.cpu()))
-
-            if i < int(len(axes1)//axes_col):
-                rand_ind = np.random.randint(0, true_pred_imgs[0].shape[1], size=(1,))[0]
-                for j in range(axes_col):
-                    axes1[axes_col*i + j].imshow(true_pred_imgs[j][0, rand_ind, :, :, :].permute(1, 2, 0).detach().cpu().numpy(), vmin=0.0, vmax=1.0)
-                    axes1[axes_col*i + j].set_title(f"true i{min(j+1, 3)}" if j<3 else f"pred i{min(axes_col-1, 3)}")
-
-                    if j==0 : axes1[axes_col*i + j].set_ylabel(f"sample {i+1}", fontsize = 12, rotation=90, labelpad=15)
-
-                    if j==3 and axes_col > 4 : axes1[axes_col*i + j].set_title(f"recon i{j}")
-
-
-
-    fig2, axes2 = plt.subplots(
-        4, axes_col,
-        figsize=(13, 10),
-        constrained_layout=True,
-    )
-    fig2.suptitle('testing set images')
-    axes2 = axes2.flatten()
-
-    test_gt_velocities = []
-    test_predicted_velocities = []
-    test_colors = []
-    for i in range(sample_num):
-        with torch.no_grad():
-            index = np.random.randint(0, len(test_dataset), size=(1,))[0]
-            images, gt_vs = test_dataset[index]
-            images = images[:,:3].cuda()
-
-            true_pred_imgs, pred_vs = (
-                ocv_pairs(model, images, gt_vs)
-                if model.use_input_pairs
-                else
-                ocv(model, images, gt_vs)
-            )
-            if not model.use_input_pairs:
-                gt_vs = gt_vs[::2, :]
-
-            #k_index = select_best_candidate(pred_vs.permute(1,0,2), gt_vs)
-
-
-            test_gt_velocities.append(gt_vs.cpu().numpy())
-            test_predicted_velocities.append(pred_vs.cpu().numpy())
-            test_colors.append(test_dataset.cmap(gt_vs.cpu()))
-
-            if i < int(len(axes2)//axes_col):
-                    rand_ind = np.random.randint(0, true_pred_imgs[0].shape[1], size=(1,))[0]
-                    for j in range(axes_col):
-                        axes2[axes_col*i + j].imshow(true_pred_imgs[j][0, rand_ind, :, :, :].permute(1, 2, 0).detach().cpu().numpy(), vmin=0.0, vmax=1.0)
-                        axes2[axes_col*i + j].set_title(f"true i{min(j+1, 3)}" if j<3 else f"pred i{min(axes_col-1, 3)}")
-
-                        if j==0 : axes2[axes_col*i + j].set_ylabel(f"sample {i+1}", fontsize = 12, rotation=90, labelpad=15)
-
-                        if j==3 and axes_col > 4 : axes2[axes_col*i + j].set_title(f"recon i{j}")
-
-
+    fig1, train_gt_velocities, train_predicted_velocities, train_colors = collect(train_dataset, 'training set images')
+    fig2, test_gt_velocities, test_predicted_velocities, test_colors = collect(test_dataset, 'testing set images')
+    pred_vs = torch.as_tensor(test_predicted_velocities[-1])
 
 
     XY_SCALE = 0.3

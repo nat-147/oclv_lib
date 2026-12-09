@@ -30,119 +30,31 @@ def _check_dataset_config(config_path, expected):
     )
 
 
-class ContinuousShiftingSpritesloops(Dataset):
-    def __init__(
-        self,
-        path, train,
-        patch_size, random_walk_length=20, repeat_twice=True, separate_velocity=False,
-        r_norm = 0.4,
-        scale_min=0.09, scale_max=0.11,
-        max_shift = 0.1,
-        max_tries_num=800,
-        occlusion_ratio=0.0,
-        obj_count_distribution = {
-            2: 0.20,
-            3: 0.20,
-            4: 0.20,
-            5: 0.20,
-            6: 0.20,
-        },
-        bg_color=None,
-        num_training=20e3, num_testing=5e3,
-        data_to_ocl = False,
-        input_channels=3, num_background_objects=1, max_num_objects=7,
-        num_validation=0, split=None,
 
-    ):
-        super().__init__()
+class ContinuousShiftingLoops(Dataset):
+    """Common parent of the closed-loop video datasets (Sprites, Clevr).
 
-        assert patch_size[0] == patch_size[1]
+    Shared parts: split bookkeeping (train / test, or train / valid / test when num_validation > 0), the on-disk
+    layout <path>/{train,valid,test}/{images,vs}_{i}.pt with a config.txt guard, DDP-safe generation (only rank 0
+    writes), the closed random-walk path, area-uniform placement inside the group disk, and loading.
+    Placement follows CLEVR: positions are uniform over the area of the disk around the group center, and a scene
+    is accepted only if every object keeps at least `vis_min` of its own pixels visible (otherwise it is resampled).
+    For CLEVR this runs inside Blender (clevr/gen_loop_scenario.py: --vis_min); sprites do it in Python below.
+    Subclasses implement generate_dataset(num_sets) and __repr__ (the config.txt content).
+    """
 
-        self.path = str(path)
-        self.config_path = os.path.join(self.path, 'config.txt')
-
-        self.train = train
-        self.patch_size = patch_size
-
-        self.random_walk_length = random_walk_length
-        self.repeat_twice = repeat_twice
-        self.total_path_length = (
-            4*(self.random_walk_length) + 1 if repeat_twice
-            else 2*(self.random_walk_length) + 1
-            )
-
-        self.occlusion_ratio = occlusion_ratio
-        self.separate_velocity = separate_velocity
-
-        self.r_norm = r_norm
-        self.scale = (scale_min, scale_max)
-        self.max_shift = max_shift
-        self.max_tries_num = max_tries_num
-        self.obj_counts = np.array(list(obj_count_distribution.keys()), dtype=int)
-        obj_probs  = np.array(list(obj_count_distribution.values()), dtype=float)
-        self.obj_probs  = obj_probs / obj_probs.sum()
-
-
-        self.bg_color = bg_color
-
-        self.renderer = renderers.PILRenderer(
-            image_size=patch_size,
-            anti_aliasing=2,
-            color_to_rgb=lambda c: (int(c[0]*255), int(c[1]*255), int(c[2]*255))
-            )
-        if bg_color is None:
-                bg_color = (0, 0, 0)
-        self.renderer._canvas_bg = Image.new('RGB', self.renderer._canvas_size, bg_color)
-
-        self.mask_renderer = renderers.PILRenderer(
-            image_size=patch_size,
-            color_to_rgb=lambda c: (int(c[0]*255), int(c[1]*255), int(c[2]*255))
-            )
-        self.renderer._canvas_bg = Image.new('RGB', self.renderer._canvas_size, (0,0,0))
-
+    def _init_splits(self, num_training, num_testing, num_validation, split, train):
         self.num_training = int(num_training)
         self.num_testing = int(num_testing)
-        # 3-way split (train / valid / test) when num_validation > 0, like Clevr; valid is used during training
-        self.num_validation = int(num_validation)
+        # num_validation > 0: 3-way split (valid used during training); 0: the original train / test split
+        self.num_validation = int(num_validation or 0)
         self.split = split or ('train' if train else 'test')
         assert self.split in ('train', 'valid', 'test'), self.split
         assert self.split != 'valid' or self.num_validation > 0, 'valid split needs num_validation > 0'
 
-        self.data_to_ocl = data_to_ocl
-        self.name = 'contshiftingsprites'
-        self.identifier = 'contshiftingsprites'
-        self.input_channels = input_channels
-        self.num_background_objects = num_background_objects
-        self.max_num_objects = max_num_objects
-
-
-        # Only rank 0 touches the on-disk cache (check / rebuild / generate); every other
-        # rank waits at the barriers below so concurrent multi-process runs (e.g. DDP with
-        # accelerate launch on several GPUs) don't race on shutil.rmtree()/file writes.
-        rank, world_size = self._dist_rank_and_world_size()
-
-        if rank == 0:
-            self.create_dirs()
-
-            if os.path.isfile(self.config_path):
-                _check_dataset_config(self.config_path, repr(self))
-            else:
-                self.create_config()
-
-        self._dist_barrier(world_size)
-
+    def _split_range(self):
         n_tr, n_va, n_te = self.num_training, self.num_validation, self.num_testing
-        start, num = {'train': (0, n_tr), 'valid': (n_tr, n_va), 'test': (n_tr + n_va, n_te)}[self.split]
-        self.seeds = torch.arange(start, start + num)
-
-
-        # check if item is already saved
-        if rank == 0 and not os.path.exists(os.path.join(self.path, self.split, 'images_0.pt')):
-            print(f"Generating new {self.split} data sequences of frames..")
-            self.generate_dataset(num)
-            print("Sequences of frames completely saved")
-
-        self._dist_barrier(world_size)
+        return {'train': (0, n_tr), 'valid': (n_tr, n_va), 'test': (n_tr + n_va, n_te)}[self.split]
 
     @staticmethod
     def _dist_rank_and_world_size():
@@ -162,193 +74,70 @@ class ContinuousShiftingSpritesloops(Dataset):
         if self.num_validation > 0:
             os.makedirs(os.path.join(self.path, 'valid'), exist_ok=True)
 
-
     def create_config(self):
         with open(self.config_path, 'w') as f:
             print(self, file=f)
 
+    def _check_or_create_config(self):
+        """rank 0 only: create the directories and config.txt, or refuse if the existing config.txt differs."""
+        self.create_dirs()
+        if os.path.isfile(self.config_path):
+            _check_dataset_config(self.config_path, repr(self))
+        else:
+            self.create_config()
 
-    def __repr__(self):
-        config_str = ''
-        config_str += '{}: {}\n'.format('patch size', self.patch_size)
-        config_str += '{}: {}\n'.format('total_path_length', self.total_path_length)
-        config_str += '{}: {}\n'.format('num training', self.num_training)
-        if self.num_validation > 0:   # 2-way datasets keep their original config.txt
-            config_str += '{}: {}\n'.format('num validation', self.num_validation)
-        config_str += '{}: {}\n'.format('num testing', self.num_testing)
-
-        return config_str
-
-
-    def generate_closed_path(self, random_walk_length, r_norm, max_shift, repeat_twice):
-
-        for _ in range(self.max_tries_num):
-            gt_v = np.random.uniform(-max_shift, max_shift, size=(random_walk_length,2))
+    @staticmethod
+    def generate_closed_path_np(rng, random_walk_length, r_norm, max_shift, repeat_twice, max_tries_num):
+        """Closed loop: a random walk of random_walk_length steps (v ~ U(-max_shift, max_shift)^2, each step applied
+        for two frames if repeat_twice) followed by the same steps negated. Centered at 0.5; accepted only if its
+        extent stays below 1 - 1.5 r_norm. Returns (positions (T, 2), velocities (T-1, 2)) or None."""
+        for _ in range(max_tries_num):
+            gt_v = rng.uniform(-max_shift, max_shift, size=(random_walk_length, 2))
             if repeat_twice:
                 gt_v = np.repeat(gt_v, 2, axis=0)
             gt_v = np.concatenate([gt_v, -gt_v], axis=0)
-
             gt_pos = np.zeros((len(gt_v) + 1, 2))
             gt_pos[1:] = np.cumsum(gt_v, axis=0)
-            gt_center = np.mean(gt_pos, axis=0)
-            gt_pos += 0.5 - gt_center
-
+            gt_pos += 0.5 - np.mean(gt_pos, axis=0)
             if all(np.max(gt_pos, axis=0) - np.min(gt_pos, axis=0) < 1 - 1.5*r_norm):
                 return gt_pos, gt_v
+        return None
 
+    def generate_closed_path(self, random_walk_length, r_norm, max_shift, repeat_twice):
+        """Same as generate_closed_path_np with the global numpy RNG (the original sprites behaviour)."""
+        return self.generate_closed_path_np(np.random, random_walk_length, r_norm, max_shift, repeat_twice,
+                                            self.max_tries_num)
 
-
-
-    def sample_positions_inside_circle(self, scales, circle_center, circle_radius, occlusion_ratio=0.):
-        placed = []
-        for s in scales:
-            ok = False
-            allow_occlusion = False if np.random.rand() >= occlusion_ratio else True
-
-            for _ in range(self.max_tries_num):
-                ang = np.random.uniform(0, 2*np.pi)
-                r = np.random.uniform(0, max(0.0, circle_radius - s))
-                pos = circle_center + np.array([r*np.cos(ang), r*np.sin(ang)], dtype=float)
-                if len(placed) == 0:
-                    placed.append((pos, s))
-                    ok = True
-                    break
-                if not allow_occlusion and all(np.linalg.norm(pos - c) > (s + cs) for c, cs in placed):
-                    placed.append((pos, s))
-                    ok = True
-                    break
-                if allow_occlusion and any(np.linalg.norm(pos - c) < (s + cs) for c, cs in placed):
-                    placed.append((pos, s))
-                    ok = True
-                    break
-            if not ok:
-                return None
-        return placed
-
-
-    def generate_dataset(self, num_sets):
-
-        for index in range(num_sets):
-            num_objects = int(np.random.choice(self.obj_counts, p=self.obj_probs))
-
-            num_closed_path = (
-                num_objects if self.separate_velocity
-                else 1
-            )
-
-            path_length = self.total_path_length
-
-            frames = []
-            sprites = [[] for _ in range(path_length)]
-            masks = [[] for _ in range(path_length)]
-            #scales = np.sort(np.random.uniform(self.scale[0], self.scale[1], size=num_objects))[::-1]
-            scales = np.sort(np.random.choice(np.linspace(*self.scale, num=10), num_objects, replace=False))[::-1]
-
-
-            for i in range(num_closed_path):
-                centers, vs = self.generate_closed_path(self.random_walk_length, self.r_norm, self.max_shift, repeat_twice=self.repeat_twice)
-                start_center = centers[0].copy()
-
-                if self.separate_velocity:
-                    scale = [scales[i]]
-                    placed = self.sample_positions_inside_circle(scale, start_center, self.r_norm)
-                else:
-                    placed = self.sample_positions_inside_circle(scales, start_center, self.r_norm, self.occlusion_ratio)
-
-                shapes = ['circle', 'square', 'triangle']
-                init_specs = []
-                for (p0, s) in placed:
-                    init_specs.append({
-                        "p0": p0.astype(float),
-                        "scale": float(s),
-                        "shape": np.random.choice(shapes),
-                        "color": np.random.uniform(0.1, 0.9, size=3)
-                    })
-
-
-                for t in range(path_length):
-                    delta = centers[t] - start_center
-
-                    for j, s in enumerate(init_specs):
-                        pos = s["p0"] + delta
-                        sprites[t].append(
-                            sprite.Sprite(
-                                x=float(pos[0]), y=float(pos[1]),
-                                shape=s["shape"], scale=s["scale"],
-                                c0=float(s["color"][0]),
-                                c1=float(s["color"][1]),
-                                c2=float(s["color"][2])
-                            )
-                        )
-                        if len(init_specs) > 1:
-                            i = j
-
-                        v = (i + 1) / 255.0      # HSV/RGB 모두 0~1 범위
-
-                        masks[t].append(
-                            sprite.Sprite(
-                                x=float(pos[0]), y=float(pos[1]),
-                                shape=s["shape"], scale=s["scale"],
-                                c0=v,
-                                c1=v,
-                                c2=v,
-                            )
-                        )
-
-            for sprites_per_frame, masks_per_frame in zip(sprites, masks):
-                rgb_rendered = self.renderer.render(sprites_per_frame)
-                mask_rendered = self.mask_renderer.render(masks_per_frame)
-
-                rgb = torch.from_numpy(rgb_rendered.copy()).permute(2, 0, 1) / 255.0
-                m = torch.from_numpy(mask_rendered.copy()).permute(2, 0, 1).float()
-
-                frame = torch.cat([rgb, m[0:1]], dim=0) # 4C = RGB + mask
-                frames.append(frame)
-
-            image_seq = torch.stack(frames)  # (T, 3+1, 64, 64)
-            v_seq = torch.from_numpy(vs).float()  # (T, 2)
-
-            split_str = self.split
-
-            images_path = os.path.join(self.path, split_str, 'images_{}.pt'.format(str(index)))
-            vs_path = os.path.join(self.path, split_str, 'vs_{}.pt'.format(str(index)))
-
-            torch.save(image_seq, images_path)
-            torch.save(v_seq, vs_path)
-
-
-    def __getitem__(self, index):
-        assert 0 <= index <= len(self.seeds)
-
-        split_str = self.split
-
-        images_path = os.path.join(self.path, split_str, 'images_{}.pt'.format(str(index)))
-        vs_path = os.path.join(self.path, split_str, 'vs_{}.pt'.format(str(index)))
-
-        # check if item is already saved
-        assert os.path.exists(images_path)
-        assert os.path.exists(vs_path)
-
-        images = torch.load(images_path)
-        gt_vs = torch.load(vs_path)
-
-        # preprocess batch for ocl model
-        if self.data_to_ocl:
-            output = {}
-            output["image"] = images
-            output["velocity"] = gt_vs
-            #output["mask"] = image_to_masks(batch["image"])
-            output["is_foreground"] = torch.ones(self.total_path_length, self.max_num_objects, 1)
-            output["is_foreground"][:,:self.num_background_objects] = 0.0
-            output["is_modified"] = output["is_foreground"].unsqueeze(-1)
-            return output
-        else: return images, gt_vs
-
-
+    @staticmethod
+    def sample_in_disk(rng, center, radius):
+        """Uniform over the area of the disk (CLEVR placement; r = radius sqrt(u), not radius u)."""
+        ang = rng.uniform(0, 2*np.pi)
+        r = max(0.0, radius) * np.sqrt(rng.uniform())
+        return center + np.array([r*np.cos(ang), r*np.sin(ang)], dtype=float)
 
     def __len__(self):
         return len(self.seeds)
 
+    def __getitem__(self, index):
+        assert 0 <= index < len(self.seeds), index
+        images_path = os.path.join(self.path, self.split, f'images_{index}.pt')
+        vs_path = os.path.join(self.path, self.split, f'vs_{index}.pt')
+        assert os.path.exists(images_path) and os.path.exists(vs_path), images_path
+        images = torch.load(images_path, weights_only=True)
+        gt_vs = torch.load(vs_path, weights_only=True)
+        if images.dtype == torch.uint8:   # CLEVR stores uint8 RGB + integer mask; sprites store float RGB in [0, 1]
+            images = images.float()
+            images[:, :3] /= 255.0
+
+        if self.data_to_ocl:
+            output = {}
+            output["image"] = images
+            output["velocity"] = gt_vs
+            output["is_foreground"] = torch.ones(self.total_path_length, self.max_num_objects, 1)
+            output["is_foreground"][:, :self.num_background_objects] = 0.0
+            output["is_modified"] = output["is_foreground"].unsqueeze(-1)
+            return output
+        return images, gt_vs
 
     def cmap(self, X):
         # X is a N x 2 matrix
@@ -368,15 +157,207 @@ class ContinuousShiftingSpritesloops(Dataset):
         return colors
 
 
-class Clevr(ContinuousShiftingSpritesloops):
-    """CLEVR 시나리오 A-loop (clevr/gen_loop_scenario.py)를 Blender로 생성해 ContinuousShiftingSpritesloops와
+
+class Sprites(ContinuousShiftingLoops):
+    """2D sprites (circle / square / triangle) that all move with one shared velocity along a closed loop.
+
+    Placement (as in CLEVR): positions uniform over the area of the group disk (radius r_norm - scale); a scene is
+    accepted only if every sprite keeps >= vis_min (default 0.7) of its pixels visible after the drawing order,
+    otherwise the whole scene is resampled (up to max_scene_tries). Since all sprites share one translation, the
+    overlap is the same in every frame. Datasets generated with the earlier rule (radius ~ U(0, r_norm - scale) and
+    an occlusion_ratio distance rule) are read and generated by velocity_extraction/data_old.py.
+    """
+
+    SHAPES = ['circle', 'square', 'triangle']
+
+    def __init__(
+        self,
+        path, train,
+        patch_size, random_walk_length=20, repeat_twice=True, separate_velocity=False,
+        r_norm=0.4,
+        scale_min=0.07, scale_max=0.13,
+        max_shift=0.1,
+        max_tries_num=800,
+        obj_count_distribution={2: 0.20, 3: 0.20, 4: 0.20, 5: 0.20, 6: 0.20},
+        bg_color=None,
+        num_training=20e3, num_testing=5e3,
+        data_to_ocl=False,
+        input_channels=3, num_background_objects=1, max_num_objects=7,
+        num_validation=0, split=None,
+        vis_min=0.7, max_scene_tries=200, anti_aliasing=2,
+    ):
+        super().__init__()
+        assert patch_size[0] == patch_size[1]
+
+        self.path = str(path)
+        self.config_path = os.path.join(self.path, 'config.txt')
+        self.train = train
+        self.patch_size = patch_size
+
+        self.random_walk_length = random_walk_length
+        self.repeat_twice = repeat_twice
+        self.total_path_length = 4*random_walk_length + 1 if repeat_twice else 2*random_walk_length + 1
+
+        self.separate_velocity = separate_velocity
+        self.vis_min, self.max_scene_tries = float(vis_min), int(max_scene_tries)
+
+        self.r_norm = r_norm
+        self.scale = (scale_min, scale_max)
+        self.max_shift = max_shift
+        self.max_tries_num = max_tries_num
+        self.obj_counts = np.array(list(obj_count_distribution.keys()), dtype=int)
+        obj_probs = np.array(list(obj_count_distribution.values()), dtype=float)
+        self.obj_probs = obj_probs / obj_probs.sum()
+
+        self.bg_color = bg_color
+        self.anti_aliasing = int(anti_aliasing)   # RGB only (1 = none, the spriteworld default); GT masks never use it
+        self.renderer = renderers.PILRenderer(
+            image_size=patch_size,
+            anti_aliasing=self.anti_aliasing,
+            color_to_rgb=lambda c: (int(c[0]*255), int(c[1]*255), int(c[2]*255))
+            )
+        if bg_color is None:
+            bg_color = (0, 0, 0)
+        self.renderer._canvas_bg = Image.new('RGB', self.renderer._canvas_size, bg_color)
+        self.mask_renderer = renderers.PILRenderer(
+            image_size=patch_size,
+            color_to_rgb=lambda c: (int(c[0]*255), int(c[1]*255), int(c[2]*255))
+            )
+        self.renderer._canvas_bg = Image.new('RGB', self.renderer._canvas_size, (0, 0, 0))
+
+        self._init_splits(num_training, num_testing, num_validation, split, train)
+        self.data_to_ocl = data_to_ocl
+        self.name = 'sprites'
+        self.identifier = 'sprites'
+        self.input_channels = input_channels
+        self.num_background_objects = num_background_objects
+        self.max_num_objects = max_num_objects
+
+        # Only rank 0 touches the on-disk cache (check / generate); the other ranks wait at the barriers, so
+        # concurrent multi-process runs (DDP with accelerate launch) don't race on file writes.
+        rank, world_size = self._dist_rank_and_world_size()
+        if rank == 0:
+            self._check_or_create_config()
+        self._dist_barrier(world_size)
+
+        start, num = self._split_range()
+        self.seeds = torch.arange(start, start + num)
+        if rank == 0 and not os.path.exists(os.path.join(self.path, self.split, 'images_0.pt')):
+            print(f"Generating new {self.split} data sequences of frames..")
+            self.generate_dataset(num)
+            print("Sequences of frames completely saved")
+        self._dist_barrier(world_size)
+
+    def __repr__(self):
+        config_str = ''
+        config_str += '{}: {}\n'.format('patch size', self.patch_size)
+        config_str += '{}: {}\n'.format('total_path_length', self.total_path_length)
+        config_str += '{}: {}\n'.format('num training', self.num_training)
+        if self.num_validation > 0:   # 2-way datasets keep their original config.txt
+            config_str += '{}: {}\n'.format('num validation', self.num_validation)
+        config_str += '{}: {}\n'.format('num testing', self.num_testing)
+        config_str += '{}: {}\n'.format('vis_min', self.vis_min)
+        return config_str
+
+    def _render_masks(self, specs):
+        """Full mask of each sprite alone and the label map after the drawing order (later sprites on top)."""
+        full = [self.mask_renderer.render([sprite.Sprite(x=float(p[0]), y=float(p[1]), shape=sh, scale=float(s),
+                                                         c0=1., c1=1., c2=1.)])[..., 0] > 0 for p, s, sh in specs]
+        lab = self.mask_renderer.render([sprite.Sprite(x=float(p[0]), y=float(p[1]), shape=sh, scale=float(s),
+                                                       c0=(j + 1)/255., c1=(j + 1)/255., c2=(j + 1)/255.)
+                                         for j, (p, s, sh) in enumerate(specs)])[..., 0]
+        return full, lab
+
+    def sample_positions_visible(self, scales, shapes, circle_center, circle_radius):
+        """Area-uniform positions in the disk, accepted if every sprite keeps >= vis_min of
+        its own pixels visible; the whole scene is resampled otherwise. Returns [(pos, scale)] or None."""
+        for _ in range(self.max_scene_tries):
+            pos = [self.sample_in_disk(np.random, circle_center, circle_radius - s) for s in scales]
+            full, lab = self._render_masks(list(zip(pos, scales, shapes)))
+            if all((lab == j + 1).sum() >= self.vis_min * f.sum() for j, f in enumerate(full)):
+                return list(zip(pos, scales))
+        return None
+
+    def generate_dataset(self, num_sets):
+        index = 0
+        while index < num_sets:
+            num_objects = int(np.random.choice(self.obj_counts, p=self.obj_probs))
+            num_closed_path = num_objects if self.separate_velocity else 1
+            path_length = self.total_path_length
+
+            frames = []
+            sprites = [[] for _ in range(path_length)]
+            masks = [[] for _ in range(path_length)]
+            scales = np.sort(np.random.choice(np.linspace(*self.scale, num=10), num_objects, replace=False))[::-1]
+
+            ok = True
+            for i in range(num_closed_path):
+                centers, vs = self.generate_closed_path(self.random_walk_length, self.r_norm, self.max_shift, repeat_twice=self.repeat_twice)
+                start_center = centers[0].copy()
+
+                sc = [scales[i]] if self.separate_velocity else list(scales)
+                obj_shapes = [np.random.choice(self.SHAPES) for _ in sc]
+                placed = self.sample_positions_visible(sc, obj_shapes, start_center, self.r_norm)
+                if placed is None:
+                    ok = False
+                    break
+
+                init_specs = []
+                for k, (p0, s) in enumerate(placed):
+                    init_specs.append({
+                        "p0": p0.astype(float),
+                        "scale": float(s),
+                        "shape": obj_shapes[k],
+                        "color": np.random.uniform(0.1, 0.9, size=3)
+                    })
+
+                for t in range(path_length):
+                    delta = centers[t] - start_center
+                    for j, s in enumerate(init_specs):
+                        pos = s["p0"] + delta
+                        sprites[t].append(
+                            sprite.Sprite(
+                                x=float(pos[0]), y=float(pos[1]),
+                                shape=s["shape"], scale=s["scale"],
+                                c0=float(s["color"][0]), c1=float(s["color"][1]), c2=float(s["color"][2])
+                            )
+                        )
+                        if len(init_specs) > 1:
+                            i = j
+                        v = (i + 1) / 255.0
+                        masks[t].append(
+                            sprite.Sprite(
+                                x=float(pos[0]), y=float(pos[1]),
+                                shape=s["shape"], scale=s["scale"],
+                                c0=v, c1=v, c2=v,
+                            )
+                        )
+            if not ok:   # no visible placement found for this group: draw a new video
+                continue
+
+            for sprites_per_frame, masks_per_frame in zip(sprites, masks):
+                rgb_rendered = self.renderer.render(sprites_per_frame)
+                mask_rendered = self.mask_renderer.render(masks_per_frame)
+                rgb = torch.from_numpy(rgb_rendered.copy()).permute(2, 0, 1) / 255.0
+                m = torch.from_numpy(mask_rendered.copy()).permute(2, 0, 1).float()
+                frames.append(torch.cat([rgb, m[0:1]], dim=0))   # 4C = RGB + mask
+
+            image_seq = torch.stack(frames)              # (T, 3+1, 64, 64)
+            v_seq = torch.from_numpy(vs).float()         # (T-1, 2)
+            torch.save(image_seq, os.path.join(self.path, self.split, f'images_{index}.pt'))
+            torch.save(v_seq, os.path.join(self.path, self.split, f'vs_{index}.pt'))
+            index += 1
+
+
+class Clevr(ContinuousShiftingLoops):
+    """CLEVR 시나리오 A-loop (clevr/gen_loop_scenario.py)를 Blender로 생성해 Sprites와
     같은 형식으로 저장/로드.
 
     저장: <path>/{train,test}/images_{i}.pt  uint8 (T, 4, H, W) = RGB + mask(객체 번호 1..n, 배경 0)
           <path>/{train,test}/vs_{i}.pt      float32 (T-1, 2)  모든 객체 공통 이동량 (월드 이동량 / world_scale,
                                              즉 generate_closed_path와 같은 단위, |v| <= max_shift)
           <path>/raw/{train,test}/seq_*      Blender 원본 출력 (png, meta.json). keep_raw=False면 변환 후 삭제
-    __getitem__ 출력은 ContinuousShiftingSpritesloops와 같음 (RGB 0~1 float, mask 채널은 정수 번호 float).
+    __getitem__ 출력은 Sprites와 같음 (RGB 0~1 float, mask 채널은 정수 번호 float).
     train은 seed, test는 seed+1로 생성해 겹치지 않음.
     """
 
@@ -521,11 +502,6 @@ class Clevr(ContinuousShiftingSpritesloops):
         return sorted(d for d in os.listdir(out)
                       if d.startswith('seq_') and os.path.isfile(os.path.join(out, d, 'meta.json')))
 
-    def create_dirs(self):
-        super().create_dirs()
-        if self.num_validation > 0:
-            os.makedirs(os.path.join(self.path, 'valid'), exist_ok=True)
-
     # 3분할에서 test는 valid와 같은 seed(seed+1)를 쓰되 시퀀스 번호를 TEST_SI_START부터 써서 겹치지 않게 함
     TEST_SI_START = 10000
 
@@ -584,20 +560,3 @@ class Clevr(ContinuousShiftingSpritesloops):
             torch.save(vs, os.path.join(self.path, split, f'vs_{index_offset + index}.pt'))
             if not self.keep_raw:
                 shutil.rmtree(d, ignore_errors=True)   # 변환 끝난 시퀀스는 바로 삭제
-
-    def __getitem__(self, index):
-        split = self.split
-        images = torch.load(os.path.join(self.path, split, f'images_{index}.pt'))
-        gt_vs = torch.load(os.path.join(self.path, split, f'vs_{index}.pt'))
-        images = images.float()
-        images[:, :3] /= 255.0
-
-        if self.data_to_ocl:
-            output = {}
-            output["image"] = images
-            output["velocity"] = gt_vs
-            output["is_foreground"] = torch.ones(self.total_path_length, self.max_num_objects, 1)
-            output["is_foreground"][:, :self.num_background_objects] = 0.0
-            output["is_modified"] = output["is_foreground"].unsqueeze(-1)
-            return output
-        return images, gt_vs

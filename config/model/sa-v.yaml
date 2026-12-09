@@ -18,7 +18,7 @@ trainer:
 
 model:
   _target_: models.sa-velocity.model.SAVelocityAE
-  name: sa-velocity
+  name: sa-v
   num_slots: ${dataset.max_num_objects}
   latent_size: 32
   encoder_params:
@@ -47,12 +47,12 @@ model:
   hungarian_matching: true
   use_lambda_warmup: true
 
-  lambda_warmup_steps_interval: [10_000, 20_000]
+  lambda_warmup_steps_interval: [20_000, 30_000]
   vel_loss_weights:
     vel_loss_weight_lambda: 1
-    z_pred_loss_weight: 5e-2
-    loop_loss_weight: 2e-2
-    shortcut_loss_weight: 5e-2
+    z_pred_loss_weight: 1e-1
+    loop_loss_weight: 1e-1
+    shortcut_loss_weight: 1e-1
     isometry_loss_weight: 1e-1
     isometry_similarity_threshold: 1e-2
 

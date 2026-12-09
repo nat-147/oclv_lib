@@ -12,7 +12,7 @@ from models.base_model import BaseModel
 from models.utils import load_model
 from utils.logging import setup_logging
 from utils.utils import check_common_args, load_config, now, set_all_seeds
-from velocity_extraction.data import ContinuousShiftingSpritesloops
+from velocity_extraction.data import Sprites
 from velocity_extraction.utils import get_dataset_dataloader
 
 
@@ -55,7 +55,7 @@ def eval_shared(
     set_all_seeds(config.seed)
 
     # Build the held-out dataloader for the dataset the checkpoint was trained on.
-    if checkpoint_config.dataset.name in ("contshiftingsprites", "clevr"):
+    if checkpoint_config.dataset.name in ("sprites", "contshiftingsprites", "clevr"):
         dataconfig = dict(
             dataset_class=hydra.utils.get_class(checkpoint_config.dataset._target_),
             dataset_args=hydra_to_dataset_args(checkpoint_config),
