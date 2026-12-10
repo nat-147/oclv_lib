@@ -237,6 +237,8 @@ class SAVelocityAE(BaseModel):
     hungarian_matching: bool = True
     use_lambda_warmup: bool = False
     vel_pool: bool = True  # True: one attention-pooled velocity per frame pair; False: gated velocity per slot (VelocityExtractor)
+    vel_diff_input: bool = False  # the velocity MLP reads z2 - z1 instead of cat[z1, z2] (VelocityExtractor diff_input)
+    vel_linear_transition: bool = False  # transition z' = z + B v instead of z + MLP([z; v]) (VelocityExtractor linear_transition)
     
 
     vel_extractor: VelocityExtractor = field(init=False)
@@ -275,7 +277,7 @@ class SAVelocityAE(BaseModel):
 
         if self.use_vel_extractor:
             self.vel_loss_weights = dict(self.vel_loss_weights)
-            self.vel_extractor = VelocityExtractor(slot_dim=self.latent_size, num_slots=self.num_slots, v_dim=2, loss_weights=self.vel_loss_weights, use_input_pairs=self.use_input_pairs, pool=self.vel_pool)
+            self.vel_extractor = VelocityExtractor(slot_dim=self.latent_size, num_slots=self.num_slots, v_dim=2, loss_weights=self.vel_loss_weights, use_input_pairs=self.use_input_pairs, pool=self.vel_pool, diff_input=self.vel_diff_input, linear_transition=self.vel_linear_transition)
             if self.hungarian_matching:
                 self.hungarian_matcher = HungarianMatcher(self.num_slots)
 

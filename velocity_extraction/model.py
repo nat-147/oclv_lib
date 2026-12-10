@@ -12,18 +12,24 @@ class VelocityExtractor(nn.Module):
     pool=False : one velocity per slot, v_k = sigmoid(gate([z1_k, z2_k])) * tanh(MLP([z1_k, z2_k])); the gate lets a
                  slot switch its velocity off (empty slots learn a gate near 0). The prediction, shortcut and loop
                  losses then act per slot.
+    diff_input : the velocity MLP reads z2 - z1 instead of cat[z1, z2] (the pooling scores / gate still read the
+                 concatenation), so the same change of z gives the same velocity for every object.
+    linear_transition : the transition is z' = z + B v (B: bias-free linear map v_dim -> slot_dim) instead of
+                 z + MLP([z; v]), so every frame-to-frame change of a matched slot must be a linear function of v.
     """
-    def __init__(self, slot_dim, v_dim, loss_weights, num_slots, use_input_pairs=False, pool=True):
+    def __init__(self, slot_dim, v_dim, loss_weights, num_slots, use_input_pairs=False, pool=True, diff_input=False, linear_transition=False):
         super().__init__()
 
         self.pool = bool(pool)
+        self.diff_input = bool(diff_input)
+        self.linear_transition = bool(linear_transition)
         self.loss_weights = loss_weights
         self.use_input_pairs = use_input_pairs
 
         hidden_dim = 4*slot_dim
 
         self.get_v = nn.Sequential(
-                nn.Linear(2*slot_dim, hidden_dim),
+                nn.Linear(slot_dim if self.diff_input else 2*slot_dim, hidden_dim),
                 nn.ReLU(),
                 nn.Linear(hidden_dim, v_dim),
                 nn.Tanh(),
@@ -34,15 +40,18 @@ class VelocityExtractor(nn.Module):
         else:           # per-slot velocity gate
             self.gate_net = nn.Sequential(nn.Linear(2*slot_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
 
-        self.combine = nn.Sequential(
-            nn.Linear(slot_dim + v_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, slot_dim),
-        )
+        if self.linear_transition:
+            self.lin_trans = nn.Linear(v_dim, slot_dim, bias=False)
+        else:
+            self.combine = nn.Sequential(
+                nn.Linear(slot_dim + v_dim, hidden_dim),
+                nn.ReLU(),
+                nn.Linear(hidden_dim, slot_dim),
+            )
 
 
     def encode(self, z1, z2):
-        v = self.get_v(torch.cat([z1, z2], dim=-1))
+        v = self.get_v(z2 - z1 if self.diff_input else torch.cat([z1, z2], dim=-1))
 
         return v
 
@@ -62,6 +71,8 @@ class VelocityExtractor(nn.Module):
         return self.gate(z1, z2) * self.encode(z1, z2)
 
     def decode(self, v, z1): 
+        if self.linear_transition:
+            return z1 + self.lin_trans(v)
         z2 = self.combine(torch.cat([z1, v], dim=-1)) + z1
 
         return z2
