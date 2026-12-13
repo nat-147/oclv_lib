@@ -148,6 +148,7 @@ def infer_model_type(model_name: str) -> str:
         "monet",
         "mon-v",
         "sa-v",
+        "tf-velocity",
         "genesis",
         "space",
         "monet-big-decoder",
