@@ -25,7 +25,7 @@ from models.nn_utils import (
 from utils.utils import ExitResubmitException, filter_dict
 from utils.viz import apply_color_map, make_recon_img, image_to_masks
 
-from velocity_extraction.viz import save_figures_ocvelocity
+from velocity_extraction.viz import save_figures
 
 
 @dataclass
@@ -170,7 +170,7 @@ class TBLogger:
             train_dataset, test_dataset = (dataloader.dataset for dataloader in self.dataloaders)
             train_dataset.data_to_ocl = False
             test_dataset.data_to_ocl = False
-            save_figures_ocvelocity(
+            save_figures(
                     self.wandb_run, 
                     self.model,
                     train_dataset, test_dataset,

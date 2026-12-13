@@ -18,7 +18,7 @@ trainer:
 
 model:
   _target_: models.sa-velocity.model.SAVelocityAE
-  name: sa-velocity
+  name: sa-v
   num_slots: ${dataset.max_num_objects}
   latent_size: 64
   encoder_params:

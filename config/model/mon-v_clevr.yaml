@@ -20,7 +20,7 @@ trainer:
 
 model:
   _target_: models.monet-velocity.model.MonetVelocity
-  name: monet-velocity
+  name: mon-v
   num_slots: ${dataset.max_num_objects}
   bg_sigma: 0.09
   fg_sigma: 0.11

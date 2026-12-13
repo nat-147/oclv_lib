@@ -27,7 +27,7 @@ from utils.utils import (
 
 import torch
 from velocity_extraction.utils import get_dataset_dataloader
-from velocity_extraction.data import ContinuousShiftingSpritesloops
+from velocity_extraction.data import Sprites
 
 
 @hydra.main(config_path=str(CONFIG), config_name="train_object_discovery")
@@ -163,7 +163,7 @@ def main(config):
     if accelerator.is_main_process:
         logging.info("Creating data loaders")
 
-    if config.dataset.name in ('contshiftingsprites', 'clevr'):
+    if config.dataset.name in ('sprites', 'contshiftingsprites', 'clevr'):
         dataconfig = dict(
             dataset_class=hydra.utils.get_class(config.dataset._target_),
             dataset_args=hydra_to_dataset_args(config),

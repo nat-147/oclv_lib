@@ -41,6 +41,13 @@ class MonetVelocity(BaseModel):
     hungarian_matching: bool = False
     use_lambda_warmup: bool = False
     recon_from_pred: bool = False
+    vel_pool: bool = True  # True: one attention-pooled velocity per frame pair; False: gated velocity per slot (VelocityExtractor)
+    vel_diff_input: bool = False  # the velocity MLP reads z2 - z1 instead of cat[z1, z2] (VelocityExtractor diff_input)
+    vel_linear_transition: bool = False  # transition z' = z + B v instead of z + MLP([z; v]) (VelocityExtractor linear_transition)
+    vel_detach_z_until: int = None  # vel-module pre-warm: before this training step the vel loss sees detached slots, so only the vel module learns
+    slot_contrast_weight: float = 0.0  # >0: SlotContrast-style temporal InfoNCE on the matched slot means (baseline for the vel loss)
+    slot_contrast_tau: float = 0.1     # InfoNCE temperature
+    slot_contrast_bg: bool = True      # include the background slot 0 in the InfoNCE (positives and negatives)
 
     vel_extractor: VelocityExtractor = field(init=False)
 
@@ -58,7 +65,7 @@ class MonetVelocity(BaseModel):
 
         if self.use_vel_extractor:
             self.vel_loss_weights = dict(self.vel_loss_weights)
-            self.vel_extractor = VelocityExtractor(slot_dim=self.latent_size, num_slots=self.num_slots, v_dim=2, loss_weights=self.vel_loss_weights, use_input_pairs=self.use_input_pairs)
+            self.vel_extractor = VelocityExtractor(slot_dim=self.latent_size, num_slots=self.num_slots, v_dim=2, loss_weights=self.vel_loss_weights, use_input_pairs=self.use_input_pairs, pool=self.vel_pool, diff_input=self.vel_diff_input, linear_transition=self.vel_linear_transition)
 
             if self.hungarian_matching:
                 self.hungarian_matcher = HungarianMatcher(self.num_slots-1)
@@ -88,12 +95,14 @@ class MonetVelocity(BaseModel):
             # Match foreground slots (1..K-1) frame to frame and apply the same permutation to every per-slot
             # quantity (z, masks, means) so slot k keeps its own mask. The loss is permutation invariant, so
             # matching only changes which slot index an object gets over time (and the velocity input / VideoARI).
+            # Matching basis: posterior means, not the rsampled zs (sampling noise in KL-inactive dims made
+            # zs-matching reassign ~98% of frames and dropped VideoARI 0.33 -> 0.04 at baseline step 10k).
             K = zs.shape[1]
-            zs_bt = zs.unflatten(0, (B, T))  # (B, T, K, D)
+            means_bt = slot_means.detach().unflatten(0, (B, T))  # (B, T, K, D)
             perm = torch.arange(K, device=zs.device).repeat(B, T, 1)  # (B, T, K)
             self.hungarian_matcher.reset()
             for t in range(T):
-                _, p = self.hungarian_matcher.step(zs_bt[:, t, 1:])
+                _, p = self.hungarian_matcher.step(means_bt[:, t, 1:])
                 perm[:, t, 1:] = p + 1
 
             def permute_slots(v: Tensor) -> Tensor:  # v: (B*T, K, ...)
@@ -120,8 +129,10 @@ class MonetVelocity(BaseModel):
         
         # Velocity Extraction
         if self.use_vel_extractor:
-            slots = zs.unflatten(0, (B,T))
+            slots = slot_means.unflatten(0, (B,T))
             slots = slots[:,:,1:,:]
+            if self.vel_detach_z_until is not None and step is not None and step < self.vel_detach_z_until:
+                slots = slots.detach()
 
             vel_losses, pred_slots = self.vel_extractor(slots)
             vel_loss = sum(vel_losses.values()).squeeze()
@@ -140,6 +151,22 @@ class MonetVelocity(BaseModel):
 
             loss += vel_weight * vel_loss 
 
+        # Temporal slot contrast (baseline): after HM, slot k at frame t and slot k at t+1 are positives; all other
+        # slots of frame t+1 in the batch (every video) are negatives. Cosine similarity / tau, cross-entropy over
+        # the B*K candidates, averaged over slots and frame pairs. Gradient flows into both frames.
+        if self.slot_contrast_weight > 0:
+            sm = slot_means.unflatten(0, (B, T))
+            if not self.slot_contrast_bg:
+                sm = sm[:, :, 1:]
+            sm = F.normalize(sm, dim=-1)
+            Kc = sm.shape[2]
+            a = sm[:, :-1].permute(1, 0, 2, 3).reshape(T - 1, B * Kc, -1)   # (T-1, B*K, D) frame t
+            b = sm[:, 1:].permute(1, 0, 2, 3).reshape(T - 1, B * Kc, -1)    # (T-1, B*K, D) frame t+1
+            logits = torch.bmm(a, b.transpose(1, 2)) / self.slot_contrast_tau
+            target = torch.arange(B * Kc, device=logits.device).expand(T - 1, -1)
+            slot_contrast_loss = F.cross_entropy(logits.flatten(0, 1), target.flatten())
+            loss = loss + self.slot_contrast_weight * slot_contrast_loss
+
         output = {
             "loss": loss,  # scalar
             "mask": masks.unsqueeze(2),  # masks from inference (B*T, slots, 1, H, W)
@@ -155,6 +182,8 @@ class MonetVelocity(BaseModel):
         output.update({k: v.unflatten(0, (B,T)) for k, v in output.items() if v.dim() > 0})
         if self.use_vel_extractor:
             output.update(vel_losses)
+        if self.slot_contrast_weight > 0:
+            output["slot_contrast_loss"] = self.slot_contrast_weight * slot_contrast_loss
 
         return output
 

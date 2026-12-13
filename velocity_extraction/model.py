@@ -5,34 +5,74 @@ from velocity_extraction.utils import mse_loss_fn, cosine_dissim
 
 
 class VelocityExtractor(nn.Module):
-    def __init__(self, slot_dim, v_dim, loss_weights, num_slots, use_input_pairs=False):
+    """Velocity extractor on matched slot pairs.
+
+    pool=True  : one velocity per frame pair, shared by all slots. z1 and z2 are pooled with learned slot weights
+                 w_k = softmax_k(score([z1_k, z2_k])) (the same weights for both frames), v = tanh(MLP([z1_bar, z2_bar])).
+    pool=False : one velocity per slot, v_k = sigmoid(gate([z1_k, z2_k])) * tanh(MLP([z1_k, z2_k])); the gate lets a
+                 slot switch its velocity off (empty slots learn a gate near 0). The prediction, shortcut and loop
+                 losses then act per slot.
+    diff_input : the velocity MLP reads z2 - z1 instead of cat[z1, z2] (the pooling scores / gate still read the
+                 concatenation), so the same change of z gives the same velocity for every object.
+    linear_transition : the transition is z' = z + B v (B: bias-free linear map v_dim -> slot_dim) instead of
+                 z + MLP([z; v]), so every frame-to-frame change of a matched slot must be a linear function of v.
+    """
+    def __init__(self, slot_dim, v_dim, loss_weights, num_slots, use_input_pairs=False, pool=True, diff_input=False, linear_transition=False):
         super().__init__()
 
+        self.pool = bool(pool)
+        self.diff_input = bool(diff_input)
+        self.linear_transition = bool(linear_transition)
         self.loss_weights = loss_weights
         self.use_input_pairs = use_input_pairs
-        
+
         hidden_dim = 4*slot_dim
 
         self.get_v = nn.Sequential(
-                nn.Linear(2*slot_dim, hidden_dim),
+                nn.Linear(slot_dim if self.diff_input else 2*slot_dim, hidden_dim),
                 nn.ReLU(),
                 nn.Linear(hidden_dim, v_dim),
                 nn.Tanh(),
                 )
-        
-        self.combine = nn.Sequential(
-            nn.Linear(slot_dim + v_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, slot_dim),
-        )
+
+        if self.pool:   # learned slot weights for pooling z
+            self.pool_score = nn.Sequential(nn.Linear(2*slot_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+        else:           # per-slot velocity gate
+            self.gate_net = nn.Sequential(nn.Linear(2*slot_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+
+        if self.linear_transition:
+            self.lin_trans = nn.Linear(v_dim, slot_dim, bias=False)
+        else:
+            self.combine = nn.Sequential(
+                nn.Linear(slot_dim + v_dim, hidden_dim),
+                nn.ReLU(),
+                nn.Linear(hidden_dim, slot_dim),
+            )
 
 
     def encode(self, z1, z2):
-        v = self.get_v(torch.cat([z1, z2], dim=-1))
+        v = self.get_v(z2 - z1 if self.diff_input else torch.cat([z1, z2], dim=-1))
 
         return v
 
+    def attn_weights(self, z1, z2):
+        """Pooling weights (pool=True): softmax over slots of score([z1_k, z2_k]), shape (B, N, K, 1)."""
+        return torch.softmax(self.pool_score(torch.cat([z1, z2], dim=-1)), dim=-2)
+
+    def gate(self, z1, z2):
+        """Velocity gate (pool=False): sigmoid(gate([z1_k, z2_k])), shape (B, N, K, 1)."""
+        return torch.sigmoid(self.gate_net(torch.cat([z1, z2], dim=-1)))
+
+    def pooled_v(self, z1, z2):
+        """Velocities from slot pairs z1, z2 (B, N, K, D): (B, N, 1, v_dim) if pool else (B, N, K, v_dim)."""
+        if self.pool:
+            w = self.attn_weights(z1, z2)
+            return self.encode((w * z1).sum(dim=-2, keepdim=True), (w * z2).sum(dim=-2, keepdim=True))
+        return self.gate(z1, z2) * self.encode(z1, z2)
+
     def decode(self, v, z1): 
+        if self.linear_transition:
+            return z1 + self.lin_trans(v)
         z2 = self.combine(torch.cat([z1, v], dim=-1)) + z1
 
         return z2
@@ -62,49 +102,41 @@ class VelocityExtractor(nn.Module):
         return isometry_loss.squeeze()
 
     
-    def compute_loss(self, true_z, loss_weights):       
+    def compute_loss(self, true_z, loss_weights):
         true_z1, true_z2, true_z3 = true_z[:,0:-1:2,:,:], true_z[:,1:-1:2,:,:], true_z[:,2::2,:,:]
-        
-        zm = true_z.mean(dim=-2, keepdim=True)
-        zm1, zm2 = zm[:,0:-1:2,:,:], zm[:,1:-1:2,:,:]
-                    
-        pred_v_z1_z2 = self.encode(zm1, zm2).expand(-1,-1, true_z.shape[-2], -1) 
 
-        #pred_v_z1_z2 = self.encode(true_z1, true_z2)
-        
+        pred_v_z1_z2 = self.pooled_v(true_z1, true_z2).expand(-1,-1, true_z.shape[-2], -1)
         pred_z3 = self.decode(pred_v_z1_z2, true_z2)
-                
 
         # NOTE: pred_vs[:, :-1, :] describes inferred velocities from i2 -> i3 and pred_vs[:, 1:, :] describes inferred velocities from i3 -> i4
+        # detach_target (default off): no gradient into the prediction targets
+        tgt = (lambda t: t.detach()) if loss_weights.get('detach_target', False) else (lambda t: t)
+
         '''
         image prediction loss
         '''
-        z_pred_loss = mse_loss_fn(pred_z3, true_z3, weight=loss_weights['z_pred_loss_weight'])
-
+        z_pred_loss = mse_loss_fn(pred_z3, tgt(true_z3), weight=loss_weights['z_pred_loss_weight'])
 
         '''
         loop closure loss
-        '''      
+        '''
         pred_v_z1_z2_sum = pred_v_z1_z2.sum(dim=1)
         loop_loss =  mse_loss_fn(pred_v_z1_z2_sum, torch.zeros_like(pred_v_z1_z2_sum).cuda(), weight=loss_weights['loop_loss_weight'])
-
 
         '''
         shortcut estimation loss
         '''
         true_z4 = true_z2[:, 1:]
         pred_v_z2_z4 = pred_v_z1_z2[:, :-1, :, :] + pred_v_z1_z2[:, 1:, :, :]
-        
         shortcut_loss = (
-            
             mse_loss_fn(
                 self.decode(pred_v_z2_z4, true_z2[:, :-1, :, :]),
-                true_z4,
+                tgt(true_z4),
                 weight=loss_weights['shortcut_loss_weight'],
                 ) + \
             mse_loss_fn(
                 self.decode(-pred_v_z2_z4, true_z4),
-                true_z2[:, :-1, :, :],
+                tgt(true_z2[:, :-1, :, :]),
                 weight=loss_weights['shortcut_loss_weight'],
                 )
         )

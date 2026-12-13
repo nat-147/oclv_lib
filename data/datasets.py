@@ -722,7 +722,6 @@ def hydra_to_dataset_args(cfg):
         random_walk_length=dataset_cfg.random_walk_length,
         repeat_twice=dataset_cfg.repeat_twice,
         separate_velocity=dataset_cfg.get("separate_velocity", False),
-        occlusion_ratio=dataset_cfg.get("occlusion_ratio", 0.),
         bg_color=tuple(dataset_cfg.bg_color),  
         num_training=num_training,
         num_testing=num_testing,
@@ -735,5 +734,16 @@ def hydra_to_dataset_args(cfg):
     # data_sizes [train, valid, test] with a third value -> 3-way split (valid used during training), like clevr
     if len(data_sizes) > 2 and data_sizes[2]:
         dataset_args.update(num_validation=int(data_sizes[1]), num_testing=int(data_sizes[2]))
+
+    # occlusion_ratio: only the earlier sprites rule (velocity_extraction/data_old.py) uses it
+    if dataset_cfg.get("occlusion_ratio") is not None:
+        dataset_args.update(occlusion_ratio=dataset_cfg.occlusion_ratio)
+    # vis_min: visibility threshold of the sprite placement (velocity_extraction/data.py, Sprites)
+    if dataset_cfg.get("vis_min") is not None:
+        dataset_args.update(vis_min=float(dataset_cfg.vis_min))
+
+    # per-split loop lengths (velocity_extraction.data_mix.ContinuousShiftingSpritesloopsMix)
+    if dataset_cfg.get("path_length_by_split") is not None:
+        dataset_args.update(path_length_by_split=dict(dataset_cfg.path_length_by_split))
 
     return dataset_args
