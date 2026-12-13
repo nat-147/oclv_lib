@@ -51,8 +51,12 @@ model:
     bn_affines: [false, false, false, false, false]
 
   use_vel_extractor: true
+  vel_hidden_dim: 32      # every velocity-module MLP hidden = 2 * latent_size
+  vel_diff_input: true  # velocity encoder reads z2 - z1 (code default since 2026-12-13; set explicitly so saved configs record it)
+  vel_enc_hidden_dim: 32  # velocity encoder hidden = 2 * latent_size (same)
   use_input_pairs: false
   hungarian_matching: false
+  hm_cost: l2  # hungarian matching cost (cosine | l2 | l2sq); l2 chosen 2026-12-11 (better temporal consistency than cosine)
   use_lambda_warmup: true
   
   lambda_warmup_steps_interval: [30_000, 40_000]

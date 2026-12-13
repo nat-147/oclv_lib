@@ -173,8 +173,8 @@ def load_best_model(checkpoint_path: Union[Path, str]):
 class HungarianMatcher(nn.Module):
     def __init__(self, num_slots, cost: str = "cosine"):
         super().__init__()
-        assert cost in ("cosine", "l2"), cost
-        self.cost = cost  # "cosine": 1 - cos(prev, curr); "l2": ||prev - curr||_2
+        assert cost in ("cosine", "l2", "l2sq"), cost
+        self.cost = cost  # "cosine": 1 - cos(prev, curr); "l2": ||prev - curr||_2; "l2sq": ||prev - curr||_2^2
 
         perms = torch.tensor(
             list(itertools.permutations(range(num_slots))),
@@ -214,6 +214,8 @@ class HungarianMatcher(nn.Module):
         """(B, N, N) pairwise cost between prev slot i and curr slot j."""
         if self.cost == "l2":
             return torch.cdist(prev_slots, curr_slots, p=2)
+        if self.cost == "l2sq":  # a shift shared by all slots adds the same total to every permutation
+            return torch.cdist(prev_slots, curr_slots, p=2) ** 2
         prev = F.normalize(prev_slots, dim=-1)
         curr = F.normalize(curr_slots, dim=-1)
         return 1 - torch.bmm(prev, curr.transpose(1, 2))
@@ -256,3 +258,16 @@ class HungarianMatcher(nn.Module):
         )
 
         return matched
+
+def legacy_vel_defaults(model_cfg):
+    """Fill velocity-module options missing from a saved train_config.yaml with the defaults that run actually used.
+    Before 2026-12-13 the code defaults were vel_diff_input=False (cat[z1, z2] input) and vel_hidden_dim=4*latent_size;
+    they are now True and 2*latent_size, and the model yamls set both explicitly. Call this (inside open_dict) on a
+    saved config before instantiating it, so old checkpoints keep their velocity-module shapes."""
+    if model_cfg.get("name") not in ("mon-v", "sa-v", "monet-velocity", "sa-velocity"):
+        return model_cfg
+    if "vel_diff_input" not in model_cfg:
+        model_cfg.vel_diff_input = False
+    if "vel_hidden_dim" not in model_cfg or model_cfg.vel_hidden_dim is None:
+        model_cfg.vel_hidden_dim = 4 * int(model_cfg.latent_size)
+    return model_cfg

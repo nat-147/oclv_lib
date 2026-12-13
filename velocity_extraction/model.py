@@ -16,29 +16,43 @@ class VelocityExtractor(nn.Module):
                  concatenation), so the same change of z gives the same velocity for every object.
     linear_transition : the transition is z' = z + B v (B: bias-free linear map v_dim -> slot_dim) instead of
                  z + MLP([z; v]), so every frame-to-frame change of a matched slot must be a linear function of v.
+    linear_encoder : the velocity is v = tanh(A x) with a single linear layer A (x = cat[z1, z2], or z2 - z1 with
+                 diff_input) instead of a two-layer MLP, so the velocity must be a linear readout of the slots.
+    hidden_dim : hidden width of the pooling score / gate and transition MLPs (None: 2 * slot_dim; runs before
+                 2026-12-13 used 4 * slot_dim, see models.utils.legacy_vel_defaults).
+    enc_hidden_dim : hidden width of the velocity encoder MLP (None: same as hidden_dim).
+    pool_hidden_dim : hidden width of the pooling-score / gate MLP (None: same as hidden_dim).
     """
-    def __init__(self, slot_dim, v_dim, loss_weights, num_slots, use_input_pairs=False, pool=True, diff_input=False, linear_transition=False):
+    def __init__(self, slot_dim, v_dim, loss_weights, num_slots, use_input_pairs=False, pool=True, diff_input=True, linear_transition=False, linear_encoder=False,
+                 hidden_dim=None, enc_hidden_dim=None, pool_hidden_dim=None):
         super().__init__()
 
         self.pool = bool(pool)
         self.diff_input = bool(diff_input)
         self.linear_transition = bool(linear_transition)
+        self.linear_encoder = bool(linear_encoder)
         self.loss_weights = loss_weights
         self.use_input_pairs = use_input_pairs
 
-        hidden_dim = 4*slot_dim
+        hidden_dim = int(hidden_dim) if hidden_dim else 2*slot_dim
+        enc_hidden_dim = int(enc_hidden_dim) if enc_hidden_dim else hidden_dim
+        pool_hidden_dim = int(pool_hidden_dim) if pool_hidden_dim else hidden_dim
 
-        self.get_v = nn.Sequential(
-                nn.Linear(slot_dim if self.diff_input else 2*slot_dim, hidden_dim),
-                nn.ReLU(),
-                nn.Linear(hidden_dim, v_dim),
-                nn.Tanh(),
-                )
+        v_in = slot_dim if self.diff_input else 2*slot_dim
+        if self.linear_encoder:
+            self.get_v = nn.Sequential(nn.Linear(v_in, v_dim), nn.Tanh())
+        else:
+            self.get_v = nn.Sequential(
+                    nn.Linear(v_in, enc_hidden_dim),
+                    nn.ReLU(),
+                    nn.Linear(enc_hidden_dim, v_dim),
+                    nn.Tanh(),
+                    )
 
         if self.pool:   # learned slot weights for pooling z
-            self.pool_score = nn.Sequential(nn.Linear(2*slot_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+            self.pool_score = nn.Sequential(nn.Linear(2*slot_dim, pool_hidden_dim), nn.ReLU(), nn.Linear(pool_hidden_dim, 1))
         else:           # per-slot velocity gate
-            self.gate_net = nn.Sequential(nn.Linear(2*slot_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+            self.gate_net = nn.Sequential(nn.Linear(2*slot_dim, pool_hidden_dim), nn.ReLU(), nn.Linear(pool_hidden_dim, 1))
 
         if self.linear_transition:
             self.lin_trans = nn.Linear(v_dim, slot_dim, bias=False)

@@ -741,6 +741,9 @@ def hydra_to_dataset_args(cfg):
     # vis_min: visibility threshold of the sprite placement (velocity_extraction/data.py, Sprites)
     if dataset_cfg.get("vis_min") is not None:
         dataset_args.update(vis_min=float(dataset_cfg.vis_min))
+    # data_seed: generate all splits in one seeded pass (velocity_extraction/data.py, Sprites)
+    if dataset_cfg.get("data_seed") is not None:
+        dataset_args.update(data_seed=int(dataset_cfg.data_seed))
 
     # per-split loop lengths (velocity_extraction.data_mix.ContinuousShiftingSpritesloopsMix)
     if dataset_cfg.get("path_length_by_split") is not None:

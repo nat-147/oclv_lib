@@ -175,7 +175,7 @@ class Sprites(ContinuousShiftingLoops):
         path, train,
         patch_size, random_walk_length=20, repeat_twice=True, separate_velocity=False,
         r_norm=0.4,
-        scale_min=0.07, scale_max=0.13,
+        scale_min=0.08, scale_max=0.12,
         max_shift=0.1,
         max_tries_num=800,
         obj_count_distribution={2: 0.20, 3: 0.20, 4: 0.20, 5: 0.20, 6: 0.20},
@@ -185,9 +185,14 @@ class Sprites(ContinuousShiftingLoops):
         input_channels=3, num_background_objects=1, max_num_objects=7,
         num_validation=0, split=None,
         vis_min=0.7, max_scene_tries=200, anti_aliasing=2,
+        data_seed=None,
     ):
         super().__init__()
         assert patch_size[0] == patch_size[1]
+        # data_seed (int): generate train -> valid -> test in ONE pass from np.random.seed(data_seed), so the splits come
+        # from one random stream (reproducible, never sharing scenes) whichever split is requested first.
+        # None: the earlier behaviour (each split generated on its own from the current global numpy state).
+        self.data_seed = None if data_seed is None else int(data_seed)
 
         self.path = str(path)
         self.config_path = os.path.join(self.path, 'config.txt')
@@ -242,11 +247,33 @@ class Sprites(ContinuousShiftingLoops):
 
         start, num = self._split_range()
         self.seeds = torch.arange(start, start + num)
-        if rank == 0 and not os.path.exists(os.path.join(self.path, self.split, 'images_0.pt')):
+        if rank == 0 and self.data_seed is not None:
+            self._generate_all_splits()
+        elif rank == 0 and not os.path.exists(os.path.join(self.path, self.split, 'images_0.pt')):
             print(f"Generating new {self.split} data sequences of frames..")
             self.generate_dataset(num)
             print("Sequences of frames completely saved")
         self._dist_barrier(world_size)
+
+    def _generate_all_splits(self):
+        """data_seed mode: if no split exists yet, generate train, valid and test in this order from one seeded stream."""
+        sizes = [(s, n) for s, n in (('train', self.num_training), ('valid', self.num_validation), ('test', self.num_testing)) if n > 0]
+        have = [os.path.exists(os.path.join(self.path, s, 'images_0.pt')) for s, _ in sizes]
+        if all(have):
+            return
+        assert not any(have), (f"{self.path}: only some splits exist ({dict(zip([s for s, _ in sizes], have))}); with data_seed "
+                               "all splits must be generated together - delete the folder and regenerate")
+        state, keep = np.random.get_state(), self.split
+        np.random.seed(self.data_seed)
+        try:
+            for s, n in sizes:
+                self.split = s
+                print(f"Generating {s} ({n} sequences, data_seed {self.data_seed})..")
+                self.generate_dataset(n)
+        finally:
+            self.split = keep
+            np.random.set_state(state)
+        print("All splits saved")
 
     def __repr__(self):
         config_str = ''
@@ -257,6 +284,8 @@ class Sprites(ContinuousShiftingLoops):
             config_str += '{}: {}\n'.format('num validation', self.num_validation)
         config_str += '{}: {}\n'.format('num testing', self.num_testing)
         config_str += '{}: {}\n'.format('vis_min', self.vis_min)
+        if self.data_seed is not None:   # datasets generated without a seed keep their original config.txt
+            config_str += '{}: {}\n'.format('data_seed', self.data_seed)
         return config_str
 
     def _render_masks(self, specs):
