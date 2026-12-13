@@ -6,11 +6,11 @@ defaults:
 batch_size: 4
 trainer:
   _target_: models.tf_velocity.trainer.TransformerTrainer
-  steps : 30_000
+  steps : 100_000
   eval_steps: 10   # validation batches per evaluation (per process); jacobian masks are slow
   optimizer_config:
     alg: Adam
-    lr: 4.5e-4
+    lr: 5e-4
 
   # LR scheduler (warmup + exp decay). data/alpha/beta default to model.autoencoder_args
   lr_scheduler_args:
@@ -33,7 +33,7 @@ model:
   # autoencoder hyperparameters (passed to get_model); num_slots follows model.num_slots
   autoencoder_args:
     data: sprites
-    slot_dim: 64
+    slot_dim: 32
     encoder: transformer
     decoder: transformer
     alpha: 0.05
@@ -49,12 +49,12 @@ model:
   use_lambda_warmup: true
   hungarian_matching: true
 
-  lambda_warmup_steps_interval: [10_000, 20_000]
+  lambda_warmup_steps_interval: [100_000, 110_000]
   vel_loss_weights:
     vel_loss_weight_lambda: 1
-    z_pred_loss_weight: 7e-2
-    loop_loss_weight: 1.7e-2
-    shortcut_loss_weight: 7e-2
+    z_pred_loss_weight: 5e-2
+    loop_loss_weight: 2e-2
+    shortcut_loss_weight: 5e-2
     isometry_loss_weight: 0
     isometry_similarity_threshold: 1e-2
   

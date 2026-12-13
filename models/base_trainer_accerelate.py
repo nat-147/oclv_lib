@@ -120,7 +120,7 @@ class BaseTrainer:
         for optimizer in self.optimizers:
             optimizer.zero_grad()
 
-        if self.accelerator.unwrap_model(self.model).name in ["mon-v", "sa-v"]:
+        if self.accelerator.unwrap_model(self.model).name in ["mon-v", "sa-v", "tf-velocity"]:
             batch, output = self.eval_step(batch, step=engine.state.iteration)
         else:
             batch, output = self.eval_step(batch)
@@ -277,7 +277,7 @@ class BaseTrainer:
         
             model_step = None
             if self.eval_lambda_warmup and self.accelerator.unwrap_model(self.model).name in [
-                "mon-v", "sa-v"
+                "mon-v", "sa-v", "tf-velocity"
             ]:
                 model_step = trainer.state.iteration
             losses, metrics = self.evaluator.eval(

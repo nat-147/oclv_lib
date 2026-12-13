@@ -51,6 +51,9 @@ def output(model, images, n_img=0):
         zs = model._encode(x, log_masks)[-1].unflatten(0, (B, T))                       # posterior means (B, T, K, D)
     elif model.name == "sa-v":
         zs = model.encoder_process(images)
+    elif model.name == "tf-velocity":
+        enc_out = model.autoencoder.encoder(images.flatten(0, 1), None)                 # (B*T, K, 2D) if vae else (B*T, K, D)
+        zs = enc_out[..., :model.args.slot_dim].unflatten(0, (B, T))                    # posterior means (B, T, K, D)
     else:
         raise NotImplementedError(model.name)
 
@@ -76,6 +79,10 @@ def output(model, images, n_img=0):
             pred_imgs = make_recon_img(slots, m3).unflatten(0, (n, -1))
             slots, _ = model._decode(z3.flatten(0, 1))
             recon_imgs = make_recon_img(slots, m3).unflatten(0, (n, -1))
+        elif model.name == "tf-velocity":
+            z3 = zall[:n, 2::2]
+            dec = lambda z: model.autoencoder.decoder(z.flatten(0, 1)).reshape(n, -1, C, H, W)
+            pred_imgs, recon_imgs = dec(pred_z3), dec(z3)
         else:
             z3 = zall[:n, 2::2]
             pred_imgs = model.decoder_process(pred_z3)[0]
