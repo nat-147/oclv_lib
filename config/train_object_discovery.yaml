@@ -6,7 +6,7 @@ defaults:
   - override hydra/job_logging: disabled
 
 seed: 12345
-data_order_seed: 0 # training data order, the same for every seed (null: follow seed)
+data_order_seed: null # training data order: null = follows seed (default); an int = the same order for every seed
 device: cuda
 debug: false
 num_workers: 8
