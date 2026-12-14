@@ -47,7 +47,11 @@ def get_dataset_dataloader(config):
     dataloader_args.update(
         shuffle=True,
     )
-    train_loader = DataLoader(dataset=train_dataset, worker_init_fn=worker_init_fn, **dataloader_args)
+    # data_order_seed: the training order comes from its own generator, so it is the same for every training seed and
+    # model configuration (otherwise it depends on the global torch RNG left over after model initialisation)
+    order_seed = config.get('data_order_seed')
+    generator = None if order_seed is None else torch.Generator().manual_seed(int(order_seed))
+    train_loader = DataLoader(dataset=train_dataset, worker_init_fn=worker_init_fn, generator=generator, **dataloader_args)
 
     dataloader_args.update(
         shuffle=False
