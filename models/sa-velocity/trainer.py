@@ -25,7 +25,7 @@ class SlotAttentionTrainer(BaseTrainer):
     def loss_terms(self) -> List[str]:
         loss_terms = ["loss", "x_recon_loss"]
         if self.accelerator.unwrap_model(self.model).use_vel_extractor:
-            loss_terms.extend(['loop_loss', 'z_pred_loss', 'shortcut_loss', 'isometry_loss'])
+            loss_terms.extend(['loop_loss', 'z_pred_loss', 'shortcut_loss', 'isometry_loss', 'step_ratio_loss', 'transition_loss'])
                      
         return loss_terms
 
