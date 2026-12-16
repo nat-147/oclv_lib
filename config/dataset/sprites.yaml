@@ -8,11 +8,11 @@ dataset:
   input_channels: 3
   num_background_objects: 1
   max_num_objects: 6 # include background
-  dataset_path: 'velocity_extraction/data/sprites_sp45_s08-12_r040_len41_seed0_2400'
+  dataset_path: 'velocity_extraction/data/sprites_sp45_s08-11_r040_len41_seed0_2400'
   data_seed: 0 # train -> valid -> test generated in one pass from this seed (Sprites data_seed)
   r_norm: 0.4
   scale_min: 0.08
-  scale_max: 0.12
+  scale_max: 0.11
   max_shift: 0.1
   random_walk_length: 10
   repeat_twice: true
