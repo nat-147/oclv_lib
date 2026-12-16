@@ -169,40 +169,14 @@ class VelocityExtractor(nn.Module):
             'loop_loss' : loop_loss,
             'shortcut_loss' : shortcut_loss,
             'isometry_loss' : isometry_loss,
-            'step_ratio_loss' : self.step_ratio_loss_fn(pred_z3, true_z2, loss_weights),
             'transition_loss' : self.transition_loss_fn(pred_z3, true_z2, loss_weights),
         }
 
         return loss_dict, pred_z3
 
     @staticmethod
-    def step_ratio_loss_fn(pred_z, z, loss_weights):
-        """Size of the decoder's step |decode(v, z_k) - z_k| relative to the distance from z_k to the other slots of
-        the same frame (softmin over them), averaged over slots: w * mean(relu(ratio - margin)).
-        loss_weights: step_ratio_loss_weight (0 = off), step_ratio_margin (default 0), step_ratio_tau (softmin
-        temperature relative to the frame's mean inter-slot distance, default 0.1). Gradients flow into the step and
-        into the inter-slot distances (pushing slots apart), not into the temperature. The distance is floored at 5% of
-        the frame's mean inter-slot distance."""
-        w = float(loss_weights.get('step_ratio_loss_weight', 0.0) or 0.0)
-        if w <= 0:
-            return torch.zeros((), device=z.device)
-        K = z.shape[-2]
-        step = (pred_z - z).norm(dim=-1)                                         # (B, T, K)
-        diff = z.unsqueeze(-2) - z.unsqueeze(-3)                                 # (B, T, K, K, D)
-        d = ((diff ** 2).sum(-1) + 1e-12).sqrt()                                 # finite gradient on the diagonal
-        eye = torch.eye(K, dtype=torch.bool, device=z.device)
-        d_off = d.masked_fill(eye, 0.0)
-        mean_d = (d_off.sum((-1, -2)) / (K * (K - 1))).detach()[..., None]       # (B, T, 1) frame's mean inter-slot distance
-        tau = float(loss_weights.get('step_ratio_tau', 0.1)) * mean_d[..., None]
-        att = torch.softmax((-d / tau).masked_fill(eye, float('-inf')), dim=-1)   # softmin over the other slots
-        denom = (att * d_off).sum(-1)                                            # (B, T, K)
-        ratio = step / torch.maximum(denom, 0.05 * mean_d)                        # floor: near-duplicate slots don't blow up
-        return w * torch.relu(ratio - float(loss_weights.get('step_ratio_margin', 0.0))).mean()
-
-
-    @staticmethod
     def transition_loss_fn(pred_z, z, loss_weights):
-        """Squared, per-dimension version of step_ratio_loss_fn (same denominator):
+        """Size of the decoder's step relative to the distance to the other slots of the same frame:
         w * mean_{B,T,K}( relu(|decode(v, z_k) - z_k| / D_k - margin)^2 ) / D_dim, which for margin 0 equals
         w * mean_{B,T,K,dim}( ((decode(v, z_k) - z_k) / D_k)^2 ), i.e. the same normalisation as the z_pred MSE.
         D_k = softmin_j |z_k - z_j| over the other slots of the frame (temperature transition_tau * frame mean
@@ -213,8 +187,8 @@ class VelocityExtractor(nn.Module):
             return torch.zeros((), device=z.device)
         K, dim = z.shape[-2], z.shape[-1]
         step = (pred_z - z).norm(dim=-1)                                         # (B, T, K)
-        diff = z.unsqueeze(-2) - z.unsqueeze(-3)
-        d = ((diff ** 2).sum(-1) + 1e-12).sqrt()
+        diff = z.unsqueeze(-2) - z.unsqueeze(-3)                                 # (B, T, K, K, D)
+        d = ((diff ** 2).sum(-1) + 1e-12).sqrt()                                 # finite gradient on the diagonal
         eye = torch.eye(K, dtype=torch.bool, device=z.device)
         d_off = d.masked_fill(eye, 0.0)
         mean_d = (d_off.sum((-1, -2)) / (K * (K - 1))).detach()[..., None]
