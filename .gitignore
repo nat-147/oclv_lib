@@ -1,0 +1,16 @@
+
+outputs/runs/
+velocity_extraction/data/
+__pycache__/
+
+*.log
+*.pyc
+scripts/extend_clevr_dataset.py
+velocity_extraction/clevr/tools/
+
+# tf-velocity model: kept locally, not tracked
+config/model/tf-velocity*.yaml
+models/tf_velocity/
+
+# local notes (old migration log)
+README_migration_notes.md
