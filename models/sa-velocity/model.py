@@ -242,7 +242,6 @@ class SAVelocityAE(BaseModel):
     vel_linear_transition: bool = False  # transition z' = z + B v instead of z + MLP([z; v]) (VelocityExtractor linear_transition)
     vel_linear_encoder: bool = False  # velocity v = tanh(A x) with one linear layer instead of an MLP (VelocityExtractor linear_encoder)
     vel_hidden_dim: int = None  # hidden width of the pooling-score / gate / transition MLPs (None: 2 * latent size; 4 * latent size before 2026-12-13)
-    vel_enc_hidden_dim: int = None  # hidden width of the velocity encoder MLP (None: vel_hidden_dim)
     vel_pool_hidden_dim: int = None  # hidden width of the pooling-score / gate MLP (None: vel_hidden_dim)
     
 
@@ -282,7 +281,7 @@ class SAVelocityAE(BaseModel):
 
         if self.use_vel_extractor:
             self.vel_loss_weights = dict(self.vel_loss_weights)
-            self.vel_extractor = VelocityExtractor(slot_dim=self.latent_size, num_slots=self.num_slots, v_dim=2, loss_weights=self.vel_loss_weights, use_input_pairs=self.use_input_pairs, pool=self.vel_pool, diff_input=self.vel_diff_input, linear_transition=self.vel_linear_transition, linear_encoder=self.vel_linear_encoder, hidden_dim=self.vel_hidden_dim, enc_hidden_dim=self.vel_enc_hidden_dim, pool_hidden_dim=self.vel_pool_hidden_dim)
+            self.vel_extractor = VelocityExtractor(slot_dim=self.latent_size, num_slots=self.num_slots, v_dim=2, loss_weights=self.vel_loss_weights, use_input_pairs=self.use_input_pairs, pool=self.vel_pool, diff_input=self.vel_diff_input, linear_transition=self.vel_linear_transition, linear_encoder=self.vel_linear_encoder, hidden_dim=self.vel_hidden_dim, pool_hidden_dim=self.vel_pool_hidden_dim)
             if self.hungarian_matching:
                 self.hungarian_matcher = HungarianMatcher(self.num_slots, cost=self.hm_cost)
 

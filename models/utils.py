@@ -263,7 +263,7 @@ class HungarianMatcher(nn.Module):
 def legacy_vel_defaults(model_cfg):
     """Fill velocity-module options missing from a saved train_config.yaml with the defaults that run actually used.
     Before 2026-12-13 the code defaults were vel_diff_input=False (cat[z1, z2] input) and vel_hidden_dim=4*latent_size;
-    they are now True and 2*latent_size, and the model yamls set both explicitly. Call this (inside open_dict) on a
+    they are now True and 2*latent_size, and the model yamls set both explicitly. vel_enc_hidden_dim (removed) is dropped. Call this (inside open_dict) on a
     saved config before instantiating it, so old checkpoints keep their velocity-module shapes."""
     if model_cfg.get("name") not in ("mon-v", "sa-v", "monet-velocity", "sa-velocity"):
         return model_cfg
@@ -271,4 +271,8 @@ def legacy_vel_defaults(model_cfg):
         model_cfg.vel_diff_input = False
     if "vel_hidden_dim" not in model_cfg or model_cfg.vel_hidden_dim is None:
         model_cfg.vel_hidden_dim = 4 * int(model_cfg.latent_size)
+    if "vel_enc_hidden_dim" in model_cfg:   # removed 2026-12-16: the encoder now always uses vel_hidden_dim
+        enc = model_cfg.pop("vel_enc_hidden_dim")
+        if enc is not None and int(enc) != int(model_cfg.vel_hidden_dim):
+            raise ValueError(f"vel_enc_hidden_dim={enc} != vel_hidden_dim={model_cfg.vel_hidden_dim}: not supported any more")
     return model_cfg
