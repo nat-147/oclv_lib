@@ -174,8 +174,8 @@ def load_best_model(checkpoint_path: Union[Path, str]):
 class HungarianMatcher(nn.Module):
     def __init__(self, num_slots, cost: str = "cosine"):
         super().__init__()
-        assert cost in ("cosine", "l2", "l2sq"), cost
-        self.cost = cost  # "cosine": 1 - cos(prev, curr); "l2": ||prev - curr||_2; "l2sq": ||prev - curr||_2^2
+        assert cost in ("cosine", "l2"), cost
+        self.cost = cost  # "cosine": 1 - cos(prev, curr); "l2": ||prev - curr||_2
 
         perms = torch.tensor(
             list(itertools.permutations(range(num_slots))),
@@ -215,8 +215,6 @@ class HungarianMatcher(nn.Module):
         """(B, N, N) pairwise cost between prev slot i and curr slot j."""
         if self.cost == "l2":
             return torch.cdist(prev_slots, curr_slots, p=2)
-        if self.cost == "l2sq":  # a shift shared by all slots adds the same total to every permutation
-            return torch.cdist(prev_slots, curr_slots, p=2) ** 2
         prev = F.normalize(prev_slots, dim=-1)
         curr = F.normalize(curr_slots, dim=-1)
         return 1 - torch.bmm(prev, curr.transpose(1, 2))

@@ -47,7 +47,7 @@ model:
   vel_diff_input: true  # velocity encoder reads z2 - z1 (code default since 2026-12-13; set explicitly so saved configs record it)
   use_input_pairs: false
   hungarian_matching: true
-  hm_cost: l2  # hungarian matching cost (cosine | l2 | l2sq); l2 chosen 2026-12-11 (better temporal consistency than cosine)
+  hm_cost: l2  # hungarian matching cost (cosine | l2); l2 chosen 2026-12-11 (better temporal consistency than cosine)
   use_lambda_warmup: true
 
   lambda_warmup_steps_interval: [20_000, 30_000]

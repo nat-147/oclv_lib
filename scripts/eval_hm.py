@@ -31,7 +31,7 @@ ap.add_argument("--ckpt", default="best_model.pt")
 ap.add_argument("--out", default="train_state_hm.yaml")
 ap.add_argument("--model-step", type=int, default=None,
                 help="training step for the vel-loss lambda warmup in valid_loss (default: full weight, like the trainer without eval_lambda_warmup)")
-ap.add_argument("--hm-cost", choices=["cosine", "l2", "l2sq"], default="cosine", help="hungarian matching cost")
+ap.add_argument("--hm-cost", choices=["cosine", "l2"], default="cosine", help="hungarian matching cost")
 ap.add_argument("--no-hm", action="store_true", help="sanity check: keep the run's own hungarian_matching")
 ap.add_argument("--split", choices=["valid", "test"], default="valid", help="evaluation split (default valid, as in training)")
 ap.add_argument("--dataset-set", nargs="*", default=[], metavar="KEY=VALUE",

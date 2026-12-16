@@ -55,16 +55,17 @@ model:
   vel_diff_input: true  # velocity encoder reads z2 - z1 (code default since 2026-12-13; set explicitly so saved configs record it)
   use_input_pairs: false
   hungarian_matching: true
-  hm_cost: l2  # hungarian matching cost (cosine | l2 | l2sq); l2 chosen 2026-12-11 (better temporal consistency than cosine)
+  hm_cost: l2  # hungarian matching cost (cosine | l2); l2 chosen 2026-12-11 (better temporal consistency than cosine)
   use_lambda_warmup: false
   
   lambda_warmup_steps_interval: [10_000, 20_000]
   vel_loss_weights:
     vel_loss_weight_lambda: 1
-    z_pred_loss_weight: 1
-    loop_loss_weight: 1
-    shortcut_loss_weight: 1
-    isometry_loss_weight: 1
+    z_pred_loss_weight: 100
+    loop_loss_weight: 10
+    shortcut_loss_weight: 100
+    transition_loss_weight: 5
+    isometry_loss_weight: 0
     isometry_similarity_threshold: 1e-2
     
 

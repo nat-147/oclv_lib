@@ -39,7 +39,7 @@ class MonetVelocity(BaseModel):
     use_vel_extractor: bool = True
     use_input_pairs: bool = False
     hungarian_matching: bool = False
-    hm_cost: str = "cosine"  # hungarian matching cost: "cosine", "l2" or "l2sq" (models.utils.HungarianMatcher)
+    hm_cost: str = "cosine"  # hungarian matching cost: "cosine" or "l2" (models.utils.HungarianMatcher)
     use_lambda_warmup: bool = False
     recon_from_pred: bool = False
     vel_pool: bool = True  # True: one attention-pooled velocity per frame pair; False: gated velocity per slot (VelocityExtractor)
