@@ -8,7 +8,7 @@ trainer:
   _target_: models.sa-velocity.trainer.SlotAttentionTrainer
   steps: 100_000
   use_warmup_lr: true
-  warmup_steps: 10_000
+  warmup_steps: 2_500
   use_exp_decay: true
   exp_decay_rate: 0.5
   exp_decay_steps: 100_000
