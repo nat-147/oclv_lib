@@ -57,6 +57,7 @@ model:
     z_pred_loss_weight: 1e-1
     loop_loss_weight: 1e-1
     shortcut_loss_weight: 1e-1
+    transition_loss_weight: 5e-2
     isometry_loss_weight: 1e-1
     isometry_similarity_threshold: 1e-2
 

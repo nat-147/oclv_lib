@@ -62,10 +62,11 @@ model:
   lambda_warmup_steps_interval: [30_000, 40_000]
   vel_loss_weights:
     vel_loss_weight_lambda: 0
-    z_pred_loss_weight: 1
-    loop_loss_weight: 1
-    shortcut_loss_weight: 1
-    isometry_loss_weight: 1e-1
+    z_pred_loss_weight: 100
+    loop_loss_weight: 10
+    shortcut_loss_weight: 100
+    transition_loss_weight: 5
+    isometry_loss_weight: 0
     isometry_similarity_threshold: 1e-2
     
 
