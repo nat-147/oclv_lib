@@ -707,7 +707,7 @@ def hydra_to_dataset_args(cfg):
             num_testing=num_testing,
             data_to_ocl=True,
         )
-        # data_sizes [train, valid, test]의 세 번째 값이 있으면 3분할 (예전 [train, test, null]은 2분할 그대로)
+        # a third value in data_sizes [train, valid, test] means a 3-way split (the old [train, test, null] stays a 2-way split)
         if len(data_sizes) > 2 and data_sizes[2]:
             dataset_args.update(num_validation=int(data_sizes[1]), num_testing=int(data_sizes[2]))
         return dataset_args

@@ -43,7 +43,7 @@ class BaseTrainer:
     best_model: dict
 
     # ------------------------------------------------------------------ #
-    # accelerator는 Optional — 단일 GPU / CPU 환경에서도 동작하도록         #
+    # accelerator is optional: works on a single GPU / CPU as well           #
     # ------------------------------------------------------------------ #
     accelerator: Optional[Accelerator] = field(default=None)
     wandb_run: wandb = field(default=None)
@@ -69,7 +69,7 @@ class BaseTrainer:
         if self.resubmit_steps is not None and self.resubmit_hours is not None:
             raise ValueError("resubmit_steps and resubmit_hours cannot both be set.")
 
-        # accelerator가 없으면 더미 생성 (단일 GPU 호환)
+        # no accelerator given: create a dummy one (single-GPU compatible)
         if self.accelerator is None:
             self.accelerator = Accelerator()
 
@@ -79,7 +79,7 @@ class BaseTrainer:
         self.vmodel = None
 
     # ------------------------------------------------------------------ #
-    # 헬퍼                                                                 #
+    # Helpers                                                              #
     # ------------------------------------------------------------------ #
     @property
     def is_main_process(self) -> bool:
@@ -88,7 +88,7 @@ class BaseTrainer:
     def _make_optimizers(self, **kwargs):
         alg = kwargs.pop("alg")
         opt_class = getattr(torch.optim, alg)
-        # unwrap된 원본 모델의 파라미터를 사용해야 함
+        # must use the parameters of the unwrapped (original) model
         params = list(self.accelerator.unwrap_model(self.model).parameters())
     
         self.optimizers = [opt_class(params, **kwargs)]
@@ -114,7 +114,7 @@ class BaseTrainer:
         return []
 
     # ------------------------------------------------------------------ #
-    # train_step: backward를 accelerator.backward()로 교체                #
+    # train_step: backward replaced by accelerator.backward()               #
     # ------------------------------------------------------------------ #
     def train_step(self, engine: Engine, batch: dict) -> Tuple[dict, dict]:
         for optimizer in self.optimizers:
@@ -130,7 +130,7 @@ class BaseTrainer:
         self.accelerator.backward(output["loss"])
 
         if self.clip_grad_norm is not None:
-            # mixed precision 사용 시 unscale이 필요하므로 accelerator 경유
+            # goes through the accelerator because mixed precision needs unscaling
             self.accelerator.unscale_gradients()
             torch.nn.utils.clip_grad_norm_(
                 self.accelerator.unwrap_model(self.model).parameters(),
@@ -147,7 +147,7 @@ class BaseTrainer:
         bs = batch["image"].shape[0]
         if batch["image"].dim() == 5:
             return
-        # unwrap해서 원본 모델 속성에 접근
+        # unwrap to access attributes of the original model
         raw_model = self.accelerator.unwrap_model(self.model)
         if infer_model_type(raw_model.name) == "distributed":
             n_slots = 1
@@ -172,7 +172,7 @@ class BaseTrainer:
         self._setup_training(load_checkpoint)
 
     # ------------------------------------------------------------------ #
-    # _post_init: accelerator.prepare()로 model/optimizer/dataloader 래핑  #
+    # _post_init: wrap model/optimizer/dataloader with accelerator.prepare() #
     # ------------------------------------------------------------------ #
     def _post_init(self, model: BaseModel, dataloaders: List[DataLoader]):
         assert model.training is True
@@ -180,9 +180,9 @@ class BaseTrainer:
         self.model = model
         self.dataloaders = dataloaders
 
-        # eval_step은 unwrap된 원본 모델로 생성 (ForwardPass 내부에서 직접 forward)
-        # prepare 이후엔 self.model이 DDP 래핑 모델이므로
-        # ForwardPass 생성을 prepare 이후로 이동
+        # eval_step is built from the unwrapped model (ForwardPass calls forward directly);
+        # after prepare, self.model is the DDP-wrapped model, so
+        # ForwardPass is created after prepare
         training_dataset = self.dataloaders[0].dataset
 
         tensorboard_dir = (
@@ -191,10 +191,10 @@ class BaseTrainer:
             / f"{model.name}-{training_dataset.identifier}"
         )
 
-        # ── optimizer 먼저 생성 (prepare에 함께 넘겨야 함) ──────────────
+        # ── create the optimizer first (it must be passed to prepare) ──────
         self._make_optimizers(**self.optimizer_config)
 
-        # ── accelerator.prepare(): model, optimizer, dataloader 한 번에 ──
+        # ── accelerator.prepare(): model, optimizer, dataloader at once ────
         prepared = self.accelerator.prepare(
             self.model, self.optimizers[0], *self.dataloaders
         )
@@ -202,7 +202,7 @@ class BaseTrainer:
         self.optimizers = [prepared[1]]
         self.dataloaders = list(prepared[2:])
 
-        # ── prepare 이후 eval_step 생성 ─────────────────────────────────
+        # ── create eval_step after prepare ─────────────────────────────────
         self.eval_step = ForwardPass(self.model, self.device)
             
 
@@ -267,7 +267,7 @@ class BaseTrainer:
             accelerator=self.accelerator
         )
 
-        # ── 평가 / 체크포인트 / best model은 main process에서만 저장 ─────
+        # ── eval / checkpoints / best model are saved on the main process only ─
         @self.trainer.on(Events.ITERATION_COMPLETED(every=self.logvalid_steps))
         def evaluate(trainer):
             self.accelerator.wait_for_everyone()
@@ -318,7 +318,7 @@ class BaseTrainer:
 
         @self.trainer.on(Events.ITERATION_COMPLETED(every=self.checkpoint_steps))
         def save_checkpoint(engine):
-            # ★ 모든 프로세스가 동기화된 후 main process에서만 저장
+            # ★ save on the main process only, after all processes are synchronised
             self.accelerator.wait_for_everyone()
             if self.is_main_process:
                 state_dicts = extract_state_dicts(self._get_checkpoint_state())
@@ -372,7 +372,7 @@ class BaseTrainer:
         )
 
     def _get_checkpoint_state(self) -> dict:
-        # unwrap된 원본 모델을 저장
+        # save the unwrapped (original) model
         state = dict(
             model=self.accelerator.unwrap_model(self.model),
             trainer=self.trainer,

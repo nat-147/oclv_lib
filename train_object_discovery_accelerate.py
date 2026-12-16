@@ -33,7 +33,7 @@ from velocity_extraction.data import Sprites
 @hydra.main(config_path=str(CONFIG), config_name="train_object_discovery")
 def main(config):
     # ------------------------------------------------------------------
-    # 1. Accelerator 초기화
+    # 1. Initialise the Accelerator
     # ------------------------------------------------------------------
     torch.cuda.empty_cache()
     
@@ -42,7 +42,7 @@ def main(config):
     curr_dir = Path.cwd()
     curr_dir.mkdir(parents=True, exist_ok=True)
 
-    # main process 에서만 로그 파일 생성
+    # create the log file on the main process only
     if accelerator.is_main_process:
         setup_logging(log_fname="train.log")
 
@@ -56,7 +56,7 @@ def main(config):
                      f"mixed_precision={accelerator.mixed_precision}")
 
     # ------------------------------------------------------------------
-    # 2. Debug 모드 오버라이드
+    # 2. Debug-mode overrides
     # ------------------------------------------------------------------
     if config.debug:
         debug_overrides = {
@@ -118,7 +118,7 @@ def main(config):
         load_checkpoint = True
 
     # ------------------------------------------------------------------
-    # 3. wandb 초기화 (main process 에서만)
+    # 3. Initialise wandb (main process only)
     # ------------------------------------------------------------------
     if accelerator.is_main_process:
         wandb_run = wandb.init(
@@ -134,7 +134,7 @@ def main(config):
         wandb_run = None
 
     # ------------------------------------------------------------------
-    # 4. 시드 고정 (accelerate 제공 set_seed 사용)
+    # 4. Fix the seed (accelerate's set_seed)
     # ------------------------------------------------------------------
     set_all_seeds(config.seed)
 
@@ -143,9 +143,9 @@ def main(config):
             OmegaConf.save(config, f)
 
     # ------------------------------------------------------------------
-    # 5. 모델 생성
-    #    device 배치는 accelerator.prepare() 에 위임하므로
-    #    .to(config.device) 제거
+    # 5. Build the model
+    #    device placement is left to accelerator.prepare(),
+    #    so no .to(config.device)
     # ------------------------------------------------------------------
     if accelerator.is_main_process:
         logging.info("Creating model")
@@ -158,7 +158,7 @@ def main(config):
         logging.info(f"Model parameters summary:\n{summary_string}")
 
     # ------------------------------------------------------------------
-    # 6. 데이터로더 생성
+    # 6. Build the dataloaders
     # ------------------------------------------------------------------
     if accelerator.is_main_process:
         logging.info("Creating data loaders")
@@ -175,7 +175,7 @@ def main(config):
                 prefetch_factor=config.prefetch_factor,
             )
         )
-        # 3분할 데이터셋이면 학습 중 검증(best model 선택)은 valid로 하고 test는 최종 평가에만 씀
+        # with a 3-way split, validation during training (best-model selection) uses valid; test is only for the final evaluation
         if dataconfig['dataset_args'].get('num_validation', 0) > 0:
             dataconfig['eval_split'] = 'valid'
         # same training data order for every seed (None: the order follows the global seed as before)
@@ -194,29 +194,29 @@ def main(config):
         )
 
     # ------------------------------------------------------------------
-    # 7. Trainer 생성
-    #    device 인자를 accelerator.device 로 전달
+    # 7. Build the trainer
+    #    pass accelerator.device as the device
     # ------------------------------------------------------------------
     if accelerator.is_main_process:
         logging.info("Creating trainer")
 
     trainer: BaseTrainer = hydra.utils.instantiate(
         config.trainer,
-        device=accelerator.device,   # ← accelerator가 할당한 device 사용
+        device=accelerator.device,   # ← device assigned by the accelerator
         debug=config.debug,
         working_dir=curr_dir,
         best_model={"ari": 0.0, "mse": 1.0, "valid_loss": 1e6, "step": 0},
         wandb_run=wandb_run,
-        accelerator=accelerator,     # ← trainer 내부에서 prepare() 호출용
+        accelerator=accelerator,     # ← used by the trainer to call prepare()
     )
 
     # ------------------------------------------------------------------
     # 8. accelerator.prepare() — model, optimizer, scheduler, dataloader
-    #    를 DDP / mixed-precision 용으로 래핑
+    #    for DDP / mixed precision
     #
-    #    trainer.setup() 내부에서 optimizer/scheduler 를 생성한다면
-    #    아래 패턴 대신 trainer 내부로 prepare() 를 이동하는 것을 권장.
-    #    여기서는 trainer가 accelerator를 받아서 직접 처리한다고 가정.
+    #    if trainer.setup() creates the optimizer/scheduler,
+    #    moving prepare() into the trainer is recommended over the pattern below.
+    #    Here the trainer is assumed to receive the accelerator and handle it itself.
     # ------------------------------------------------------------------
     try:
         trainer.setup(model, dataloaders, load_checkpoint)

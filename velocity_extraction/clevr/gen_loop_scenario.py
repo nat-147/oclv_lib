@@ -1,33 +1,33 @@
 # -*- coding: utf-8 -*-
-"""CLEVR 시나리오 A-loop: 시나리오 A(S1) 배치 + ContinuousShiftingSpritesloops(contshiftingsprites_occlusion.yaml)의 폐곡선 경로
+"""CLEVR scenario A-loop: scenario A (S1) placement + the closed-loop paths of ContinuousShiftingSpritesloops (contshiftingsprites_occlusion.yaml)
 
   blender -b -P gen_loop_scenario.py -- --out OUT/S1L --start 0 --num 4 --seed 0 [--size 128] [--amodal 1] [--dry 1]
 
-경로 (velocity_extraction/data.py generate_closed_path와 같은 방식)
-  1) 걸음 K개(--walk_len, 기본 10): 걸음마다 x, y 이동량을 ±max_shift에서 균등하게 뽑음
-  2) --repeat_twice 1이면 걸음마다 두 번씩 반복 (2K걸음)
-  3) 같은 걸음들을 부호만 바꿔 이어 붙임 → 출발점으로 돌아오는 폐곡선. 프레임 수 = 4K+1 (repeat 0이면 2K+1). 기본 41
-  4) 경로 평균을 0에 맞추고, x·y 범위가 모두 (1 − 1.4·r_norm)보다 작을 때만 채택 (sprites는 1.5)
-  원본 값은 화면 너비 = 1 단위. 바닥 평면에서 × --world_scale(기본 5)을 월드 단위로 씀 → 걸음당 최대 0.5, 경로 범위 < 1.92
-배치 (시나리오 A의 traj_S1과 같은 방식)
-  - 모든 객체가 같은 경로를 함께 이동 (same velocity). 원 대신 랜덤 폐곡선이라는 점만 A와 다름
-  - 객체마다 경로 평균 위치를 반경 r_norm·world_scale(기본 0.44×5 = 2.2) 원판 안에서 면적 균등으로 뽑음
-    (sprites처럼 r_norm 하나로 배치 범위와 경로 크기를 같이 정함)
-  - 바닥 평면 거리 > --gap·(r_i + r_j) (기본 1.5, A와 같음). 3D 충돌(외접구)도 모든 프레임에서 확인
-가려짐 (원본 occlusion_ratio 대신 visible_ratio 기준)
-  - 렌더링 전에 객체 실루엣을 투영해(볼록 도형이라 투영 꼭짓점의 볼록 껍질 = 실루엣) 카메라에서 먼 객체부터 칠하고
-    객체별·프레임별 보이는 비율을 추정
-  - --vis_min v  : 모든 객체가 모든 프레임에서 추정 보이는 비율 ≥ v 일 때만 채택 (기본 0.3. 0이면 끔)
-  - --vis_need v : 어떤 객체가 어떤 프레임에서 추정 보이는 비율 < v 인 순간이 있어야 채택 = 가려짐을 반드시 포함 (기본 0 = 끔)
-화면 (모델 입력 크기로 바로 렌더링)
-  - --size 128: SIZE×SIZE로 렌더링. 카메라 위치·방향은 CLEVR 원본과 같고 초점거리만 --lens(기본 66.67mm = Blender 기본 50mm × 320/240)
-    → 원본 320×240 화면의 가운데 240×240(행 0:240, 열 40:280)과 같은 화각. crop·resize 불필요
-  - 객체 중심이 화면 안(여백 5%), --in_frame 1.0: 객체 실루엣이 이 비율 이상 화면 안 (1 = 가장자리에서 잘리지 않음)
-  - 배치 중심은 화면 중심 아래 바닥 점
-  - 렌더링 후 --amodal 1이면 실제 visible_ratio를 frames에 저장(gen_3d_scenarios.py와 같음). 추정값은 visible_est로 같이 저장
-객체 수: --counts "2:0.05,3:0.20,4:0.25,5:0.25,6:0.25" (기본. 합으로 나눠 정규화)
-나머지(모양·재질·색·크기·카메라·조명·바닥 고정·mask·amodal·meta.json 형식)는 gen_3d_scenarios.py와 같음.
-meta.json의 trajectory에 경로(path_xy, 평균 0), 걸음별 이동량(velocity_xy, 월드 단위, 길이 프레임수−1)을 저장.
+Path (same method as generate_closed_path in velocity_extraction/data.py)
+  1) K steps (--walk_len, default 10): each step draws x, y displacements uniformly from ±max_shift
+  2) with --repeat_twice 1 every step is repeated twice (2K steps)
+  3) the same steps are appended with flipped sign -> a closed loop back to the start. Frames = 4K+1 (2K+1 with repeat 0). Default 41
+  4) the path mean is set to 0, and the path is accepted only if both x and y extents are < (1 − 1.4·r_norm) (sprites use 1.5)
+  Raw values are in units of the screen width (= 1); on the floor plane they are scaled by --world_scale (default 5) to world units -> at most 0.5 per step, path extent < 1.92
+Placement (same method as traj_S1 of scenario A)
+  - all objects follow the same path together (same velocity); the only difference from A is a random closed loop instead of a circle
+  - each object's mean path position is drawn uniformly by area inside a disc of radius r_norm·world_scale (default 0.44×5 = 2.2)
+    (as in sprites, the single r_norm sets both the placement range and the path size)
+  - floor-plane distance > --gap·(r_i + r_j) (default 1.5, as in A). 3D collisions (circumscribed spheres) are checked in every frame too
+Occlusion (based on visible_ratio instead of the original occlusion_ratio)
+  - before rendering, object silhouettes are projected (convex shapes, so the convex hull of the projected vertices = silhouette) and painted
+    from the farthest object to the nearest to estimate the visible ratio per object and frame
+  - --vis_min v  : accept only if every object's estimated visible ratio is ≥ v in every frame (default 0.3; 0 = off)
+  - --vis_need v : accept only if some object has an estimated visible ratio < v in some frame = occlusion is required (default 0 = off)
+Screen (rendered directly at the model input size)
+  - --size 128: render at SIZE×SIZE. Camera position/orientation as in original CLEVR; only the focal length is --lens (default 66.67mm = Blender default 50mm × 320/240)
+    -> same field of view as the central 240×240 (rows 0:240, cols 40:280) of the original 320×240 image; no crop/resize needed
+  - object centres inside the screen (5% margin); --in_frame 1.0: at least this fraction of each silhouette inside the screen (1 = never cut at the border)
+  - the placement centre is the floor point below the screen centre
+  - after rendering, with --amodal 1 the actual visible_ratio is stored in frames (as in gen_3d_scenarios.py); the estimate is stored as visible_est
+Object count: --counts "2:0.05,3:0.20,4:0.25,5:0.25,6:0.25" (default; normalised by the sum)
+Everything else (shape, material, colour, size, camera, lighting, fixed floor, mask, amodal, meta.json format) is as in gen_3d_scenarios.py.
+meta.json trajectory stores the path (path_xy, mean 0) and per-step displacements (velocity_xy, world units, length = frames − 1).
 """
 import bpy, sys, os, json, math, time, shutil
 import numpy as np
@@ -39,17 +39,17 @@ def arg(name, default, typ=str): return typ(argv[argv.index(name)+1]) if name in
 OUT = arg("--out", "OUT/S1L"); START = arg("--start", 0, int); NUM = arg("--num", 2, int)
 SEED = arg("--seed", 0, int); NOBJ = arg("--nobj", 0, int); AMODAL = arg("--amodal", 1, int); DEVICE = arg("--device", "CUDA")
 KEEP_AMODAL = arg("--keep_amodal", 0, int); DRY = arg("--dry", 0, int)
-SIZE = arg("--size", 128, int); LENS = arg("--lens", 0.0, float); SPP = arg("--spp", 64, int)   # LENS 0 = 기본 카메라 초점거리(50mm) × 320/240
+SIZE = arg("--size", 128, int); LENS = arg("--lens", 0.0, float); SPP = arg("--spp", 64, int)   # LENS 0 = default camera focal length (50mm) × 320/240
 RES = (SIZE, SIZE)
-# 경로: contshiftingsprites_occlusion.yaml 값 (화면 너비 = 1 단위)
+# path: values of contshiftingsprites_occlusion.yaml (screen width = 1 unit)
 WALK = arg("--walk_len", 10, int); REPEAT = arg("--repeat_twice", 1, int)
 R_NORM = arg("--r_norm", 0.44, float); MAX_SHIFT = arg("--max_shift", 0.1, float)
 WS = arg("--world_scale", 5.0, float); MAX_TRIES = arg("--max_tries", 800, int)
-# 배치: 경로 평균 위치를 뽑는 원판 반경 (월드 단위) = r_norm·world_scale
+# placement: radius of the disc the mean path positions are drawn from (world units) = r_norm·world_scale
 DISK = R_NORM*WS; GAP = arg("--gap", 1.5, float)
-PATH_K = 1.4   # 경로 범위 < 1 − PATH_K·r_norm. r_norm 0.44에서 예전 r_norm 0.41·1.5의 0.385와 거의 같게 (0.384)
-IN_FRAME = arg("--in_frame", 1.0, float)   # 모든 객체가 모든 프레임에서 실루엣 면적의 이 비율 이상이 화면 안에 있어야 채택 (1 = 잘리지 않음, 0 = 끔)
-# 가려짐: 추정 visible ratio 기준
+PATH_K = 1.4   # path extent < 1 − PATH_K·r_norm. At r_norm 0.44 this nearly matches the old r_norm 0.41·1.5 = 0.385 (0.384)
+IN_FRAME = arg("--in_frame", 1.0, float)   # accept only if every object has at least this fraction of its silhouette area inside the screen in every frame (1 = never cut, 0 = off)
+# occlusion: based on the estimated visible ratio
 VIS_MIN = arg("--vis_min", 0.3, float); VIS_NEED = arg("--vis_need", 0.0, float)
 _cnt = [kv.split(":") for kv in arg("--counts", "2:0.05,3:0.20,4:0.25,5:0.25,6:0.25").split(",")]
 COUNTS = np.array([int(k) for k, _ in _cnt]); PROBS = np.array([float(p) for _, p in _cnt]); PROBS /= PROBS.sum()
@@ -57,7 +57,7 @@ NF = 4*WALK + 1 if REPEAT else 2*WALK + 1
 RMIN, RMAX = 0.36, 0.66
 CAM_LOC = Vector((7.48, -6.51, 5.34))
 
-# ---------------- 장면 (gen_3d_scenarios.py와 같음)
+# ---------------- scene (as in gen_3d_scenarios.py)
 scn = bpy.context.scene
 for o in list(bpy.data.objects): bpy.data.objects.remove(o, do_unlink=True)
 scn.render.engine = "CYCLES"
@@ -77,16 +77,16 @@ LIGHTS = [((4.5, -4.5, 8.0), 500), ((-5.0, -3.0, 5.0), 130), ((-1.0, 6.0, 6.0), 
 for loc, e in LIGHTS:
     bpy.ops.object.light_add(type="AREA", location=loc); lt = bpy.context.object; lt.data.energy = e; lt.data.size = 3.0
     lt.rotation_euler = (Vector((0, 0, 0)) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
-LENS = LENS or cam.data.lens*320/240   # 원본 320×240 화면의 가운데 240×240과 같은 화각
+LENS = LENS or cam.data.lens*320/240   # same field of view as the central 240×240 of the original 320×240 image
 cam.data.lens = LENS
 bpy.context.view_layer.update()
 _f = cam.data.lens / cam.data.sensor_width * max(RES)
-PP = (RES[0]/2 - cam.data.shift_x*max(RES), RES[1]/2 + cam.data.shift_y*max(RES))   # 주점(픽셀, 왼쪽 위 원점)
+PP = (RES[0]/2 - cam.data.shift_x*max(RES), RES[1]/2 + cam.data.shift_y*max(RES))   # principal point (pixels, top-left origin)
 W2C = np.array([list(r) for r in cam.matrix_world.inverted()])
 CAM_META = {"location": list(CAM_LOC), "rotation_euler_deg": [63.6, 0.0, 46.7], "lens_mm": cam.data.lens, "sensor_width_mm": cam.data.sensor_width,
             "sensor_fit": cam.data.sensor_fit, "K_pixels": [[_f, 0, PP[0]], [0, _f, PP[1]], [0, 0, 1]],
             "world_to_camera": W2C.tolist(),
-            "note": "카메라 좌표계는 Blender 규약(-Z가 시선 방향, +Y가 위). 화면 u,v는 0~1, 왼쪽 위 원점"}
+            "note": "camera frame follows the Blender convention (-Z = viewing direction, +Y = up). Screen u,v in 0~1, top-left origin"}
 LIGHT_META = [{"type": "AREA", "location": list(l), "energy": e, "size": 3.0} for l, e in LIGHTS]
 RENDER_META = {"engine": "CYCLES", "samples": SPP, "denoise": True, "resolution": list(RES), "view_transform": "Standard", "blender": bpy.app.version_string}
 scn.view_layers[0].use_pass_object_index = True
@@ -106,24 +106,24 @@ def make_material(name, rgb, metal):
 def uv_of(p):
     v = world_to_camera_view(scn, cam, Vector(p)); return float(v.x), float(1 - v.y)
 
-BOUND3 = {0: 1.0, 1: math.sqrt(3), 2: math.sqrt(2)}   # 외접구 반지름 / r
+BOUND3 = {0: 1.0, 1: math.sqrt(3), 2: math.sqrt(2)}   # circumscribed sphere radius / r
 
-# ---------------- 실루엣으로 visible ratio 추정
+# ---------------- visible-ratio estimate from silhouettes
 def project_px(P):
-    """월드 점 [..., 3] → (픽셀 u(오른쪽+), v(아래+), 깊이)"""
+    """world points [..., 3] -> (pixel u (right +), v (down +), depth)"""
     c = P @ W2C[:3, :3].T + W2C[:3, 3]; dep = -c[..., 2]
     return PP[0] + _f*c[..., 0]/dep, PP[1] - _f*c[..., 1]/dep, dep
 _t = np.array([0.7, -1.3, 0.5]); _u, _v, _ = project_px(_t); _uv = uv_of(_t)
-assert abs(_u/RES[0] - _uv[0]) < 1e-4 and abs(_v/RES[1] - _uv[1]) < 1e-4, "투영식이 Blender 카메라와 다름"
+assert abs(_u/RES[0] - _uv[0]) < 1e-4 and abs(_v/RES[1] - _uv[1]) < 1e-4, "projection differs from the Blender camera"
 
 _g = np.pi*(3 - math.sqrt(5)); _k = np.arange(160); _zz = 1 - 2*(_k + 0.5)/160; _rr = np.sqrt(1 - _zz**2)
-UNIT_PTS = {0: np.stack([_rr*np.cos(_g*_k), _rr*np.sin(_g*_k), _zz], 1),                                         # 구: 표면 점
-            1: np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float),                    # 정육면체: 꼭짓점
+UNIT_PTS = {0: np.stack([_rr*np.cos(_g*_k), _rr*np.sin(_g*_k), _zz], 1),                                         # sphere: surface points
+            1: np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float),                    # cube: vertices
             2: np.concatenate([np.stack([np.cos(a), np.sin(a), np.full(64, z)], 1)
-                               for a in [np.linspace(0, 2*np.pi, 64, endpoint=False)] for z in (-1, 1)])}           # 원기둥: 위아래 원
+                               for a in [np.linspace(0, 2*np.pi, 64, endpoint=False)] for z in (-1, 1)])}           # cylinder: top and bottom circles
 
 def hull(pts):
-    """볼록 껍질 (monotone chain), 반시계 방향 꼭짓점 [m, 2]"""
+    """convex hull (monotone chain), counter-clockwise vertices [m, 2]"""
     pts = sorted(map(tuple, pts))
     def half(seq):
         h = []
@@ -133,22 +133,22 @@ def hull(pts):
         return h[:-1]
     return np.array(half(pts) + half(pts[::-1]))
 
-PAD = max(RES)   # 화면 밖으로 나간 실루엣도 면적에 넣으려고 여백을 둔 캔버스에 칠함
+PAD = max(RES)   # paint on a padded canvas so silhouette parts outside the screen still count towards the area
 
 def fill(poly):
-    """볼록 다각형 안의 픽셀(중심 기준) → (행 범위, 열 범위, bool 배열). 범위는 여백 PAD를 더한 캔버스 좌표"""
+    """pixels (by centre) inside a convex polygon -> (row range, column range, bool array); ranges in padded-canvas coordinates (+PAD)"""
     x0, x1 = max(int(math.floor(poly[:, 0].min())), -PAD), min(int(poly[:, 0].max()) + 1, RES[0] + PAD)
     y0, y1 = max(int(math.floor(poly[:, 1].min())), -PAD), min(int(poly[:, 1].max()) + 1, RES[1] + PAD)
     if x0 >= x1 or y0 >= y1: return None
     X, Y = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
     ins = np.ones(X.shape, bool)
-    for a, b in zip(poly, np.roll(poly, -1, 0)):   # 화면 좌표(v 아래+)에서 monotone chain 결과는 시계방향 → 부호 반대로 판정
+    for a, b in zip(poly, np.roll(poly, -1, 0)):   # in screen coordinates (v down +) monotone chain gives clockwise order -> test with flipped sign
         ins &= (b[0]-a[0])*(Y-a[1]) - (b[1]-a[1])*(X-a[0]) >= 0
     return slice(y0 + PAD, y1 + PAD), slice(x0 + PAD, x1 + PAD), ins
 
 def visible_est(pos, r, sh, rz):
-    """pos [NF, n, 3] → (추정 보이는 비율 [NF, n], 화면 안에 든 실루엣 비율 [NF, n]). 객체 중심 깊이 순서로 먼 것부터 칠함.
-    보이는 비율은 화면 안 픽셀만 셈 (amodal 계산과 같은 기준), 화면 안 비율은 화면 밖으로 나간 부분까지 전체 실루엣 기준"""
+    """pos [NF, n, 3] -> (estimated visible ratio [NF, n], fraction of the silhouette inside the screen [NF, n]). Painted from the farthest
+    object centre depth to the nearest. Visible ratio counts on-screen pixels only (same as the amodal computation); the in-screen fraction is relative to the whole silhouette"""
     n = pos.shape[1]; vis = np.ones((NF, n)); inc = np.ones((NF, n))
     local = []
     for k in range(n):
@@ -167,9 +167,9 @@ def visible_est(pos, r, sh, rz):
         vis[f] = np.where(amodal > 0, cnt/np.maximum(amodal, 1), 0)
     return vis, inc
 
-# ---------------- 경로·배치
+# ---------------- path and placement
 def closed_path(rng):
-    """generate_closed_path: 반환 (경로 [NF, 2], 걸음 [NF-1, 2]), 월드 단위, 경로 평균 = 0"""
+    """generate_closed_path: returns (path [NF, 2], steps [NF-1, 2]) in world units, path mean = 0"""
     for _ in range(MAX_TRIES):
         v = rng.uniform(-MAX_SHIFT, MAX_SHIFT, size=(WALK, 2))
         if REPEAT: v = np.repeat(v, 2, axis=0)
@@ -181,13 +181,13 @@ def closed_path(rng):
     return None, None
 
 def floor_point(px, py, z0=0.5):
-    """화면 픽셀 (px, py)를 지나는 시선이 높이 z0 평면과 만나는 점 (x, y). 배치 중심으로 씀"""
+    """point (x, y) where the ray through screen pixel (px, py) meets the plane at height z0; used as the placement centre"""
     R = W2C[:3, :3]; d = R.T @ np.array([(px - PP[0])/_f, -(py - PP[1])/_f, -1.0]); o = np.array(CAM_LOC)
     t = (z0 - o[2])/d[2]; return (o + t*d)[:2]
 CENTER = floor_point(RES[0]/2, RES[1]/2)
 
 def place(rng, n, r, path):
-    """traj_S1 배치: 객체마다 경로 평균 위치를 반경 DISK 원판 안(면적 균등)에서, 바닥 거리 > GAP·(r_i + r_j). 반환 pos [NF, n, 3]"""
+    """traj_S1 placement: each object's mean path position inside the disc of radius DISK (uniform by area), floor distance > GAP·(r_i + r_j). Returns pos [NF, n, 3]"""
     base = []
     for i in range(n):
         for _ in range(5000):
@@ -223,7 +223,7 @@ for si in range(START, START + NUM):
     else:
         print(f"@@SKIP {si}"); continue
     if DRY:
-        step = np.linalg.norm(np.diff(uv, axis=0)*[RES[0], RES[1]], axis=2)*(128/SIZE)   # 128 기준 px
+        step = np.linalg.norm(np.diff(uv, axis=0)*[RES[0], RES[1]], axis=2)*(128/SIZE)   # px at 128
         print(f"@@DRY S1L {si} n={n} attempts={attempt+1} step_px={step.mean():.2f} vis_est mean={vest.mean():.3f} min={vest.min():.3f}", flush=True)
         continue
     for o in [o for o in bpy.data.objects if o.pass_index > 0]: bpy.data.objects.remove(o, do_unlink=True)

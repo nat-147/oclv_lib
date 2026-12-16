@@ -1,13 +1,13 @@
-"""CLEVR 데이터셋(images_i.pt: uint8 (T, 4, H, W) = RGB + mask)을 정수배로 축소한 사본을 만듦. src는 건드리지 않음.
+"""Make a copy of a CLEVR dataset (images_i.pt: uint8 (T, 4, H, W) = RGB + mask) downscaled by an integer factor. src is left untouched.
 
   python scripts/downsample_clevr_dataset.py --src velocity_extraction/data/clevr_len41_128_4k \
       --dst velocity_extraction/data/clevr_len41_64_4k --factor 2
 
-- RGB : box 축소 = factor x factor 블록 평균(avg_pool2d), 반올림해서 uint8
-- mask: 블록 안 다수결 라벨. 동률이면 블록 왼쪽 위 픽셀 라벨(nearest)
-- vs  : 화면 너비 = 1 단위라 해상도와 무관 → 그대로 복사
-- config.txt: src와 같고 patch_size만 바뀜. .complete / PROVENANCE.txt 작성
-중단 후 다시 실행하면 이미 만든 파일은 건너뜀.
+- RGB : box downscaling = mean over factor x factor blocks (avg_pool2d), rounded to uint8
+- mask: majority label within the block; on a tie, the label of the block's top-left pixel (nearest)
+- vs  : in units of the screen width (= 1), independent of resolution -> copied as is
+- config.txt: same as src with only patch_size changed. Writes .complete / PROVENANCE.txt
+Re-running after an interruption skips files that already exist.
 """
 import argparse
 import os
@@ -29,7 +29,7 @@ def downsample(x, k):
     votes = F.avg_pool2d(F.one_hot(m, n).permute(0, 3, 1, 2).float(), k)   # (T, n, h, w)
     top = votes.max(1, keepdim=True).values
     tied = (votes == top).sum(1) > 1
-    # 동률(2:2 등)이면 블록 왼쪽 위 픽셀 라벨(nearest). 배경/객체 어느 쪽을 우선해도 객체 면적이 ~7% 줄거나 늚
+    # on a tie (2:2 etc.) use the block's top-left pixel label (nearest). Favouring either background or objects would shrink/grow object area by ~7%
     mask = torch.where(tied, m[:, ::k, ::k], votes.argmax(1)).to(torch.uint8)
     return torch.cat([rgb, mask[:, None]], 1).contiguous()
 
@@ -50,19 +50,19 @@ def main():
     assert H % k == 0 and W % k == 0, (H, W, k)
     new_cfg = cfg.replace(m.group(0), f'patch_size: ({H // k}, {W // k})')
     if os.path.exists(os.path.join(dst, 'config.txt')):
-        assert open(os.path.join(dst, 'config.txt')).read() == new_cfg, 'dst config.txt가 다른 설정으로 이미 있음'
+        assert open(os.path.join(dst, 'config.txt')).read() == new_cfg, 'dst config.txt already exists with different settings'
 
     splits = [s for s in SPLITS if os.path.isdir(os.path.join(src, s))]
     for s in splits:
-        assert os.path.exists(os.path.join(src, s, '.complete')), f'src/{s} 미완성'
+        assert os.path.exists(os.path.join(src, s, '.complete')), f'src/{s} is incomplete'
         os.makedirs(os.path.join(dst, s), exist_ok=True)
-        for name in os.listdir(os.path.join(src, s)):          # velocity는 그대로 복사
+        for name in os.listdir(os.path.join(src, s)):          # velocities are copied as is
             if name.startswith('vs_') and not os.path.exists(os.path.join(dst, s, name)):
                 shutil.copy2(os.path.join(src, s, name), os.path.join(dst, s, name))
     with open(os.path.join(dst, 'config.txt'), 'w') as f:
         f.write(new_cfg)
 
-    # 50개씩 묶어 병렬 처리
+    # process in parallel, 50 files per chunk
     with ProcessPoolExecutor(a.procs) as ex:
         futs = []
         for s in splits:

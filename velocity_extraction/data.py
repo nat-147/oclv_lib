@@ -379,15 +379,15 @@ class Sprites(ContinuousShiftingLoops):
 
 
 class Clevr(ContinuousShiftingLoops):
-    """CLEVR 시나리오 A-loop (clevr/gen_loop_scenario.py)를 Blender로 생성해 Sprites와
-    같은 형식으로 저장/로드.
+    """CLEVR scenario A-loop (clevr/gen_loop_scenario.py), generated with Blender and stored/loaded in the same
+    format as Sprites.
 
-    저장: <path>/{train,test}/images_{i}.pt  uint8 (T, 4, H, W) = RGB + mask(객체 번호 1..n, 배경 0)
-          <path>/{train,test}/vs_{i}.pt      float32 (T-1, 2)  모든 객체 공통 이동량 (월드 이동량 / world_scale,
-                                             즉 generate_closed_path와 같은 단위, |v| <= max_shift)
-          <path>/raw/{train,test}/seq_*      Blender 원본 출력 (png, meta.json). keep_raw=False면 변환 후 삭제
-    __getitem__ 출력은 Sprites와 같음 (RGB 0~1 float, mask 채널은 정수 번호 float).
-    train은 seed, test는 seed+1로 생성해 겹치지 않음.
+    Stored: <path>/{train,test}/images_{i}.pt  uint8 (T, 4, H, W) = RGB + mask (object index 1..n, background 0)
+            <path>/{train,test}/vs_{i}.pt      float32 (T-1, 2)  displacement shared by all objects (world displacement / world_scale,
+                                               i.e. the same units as generate_closed_path, |v| <= max_shift)
+            <path>/raw/{train,test}/seq_*      raw Blender output (png, meta.json); deleted after conversion if keep_raw=False
+    __getitem__ returns the same as Sprites (RGB as 0~1 float, mask channel as integer indices in float).
+    train is generated with seed and test with seed+1, so they do not overlap.
     """
 
     def __init__(
@@ -421,7 +421,7 @@ class Clevr(ContinuousShiftingLoops):
         self.separate_velocity = False
 
         self.r_norm, self.max_shift, self.world_scale, self.max_tries_num = r_norm, max_shift, world_scale, max_tries_num
-        # 배치 원판 반경은 r_norm·world_scale (gen_loop_scenario.py에서 계산)
+        # placement disc radius is r_norm·world_scale (computed in gen_loop_scenario.py)
         self.gap, self.in_frame, self.vis_min, self.vis_need = gap, in_frame, vis_min, vis_need
         self.obj_count_distribution = {int(k): float(v) for k, v in dict(obj_count_distribution).items()}
         self.lens, self.spp, self.amodal, self.seed = lens, spp, amodal, seed
@@ -430,11 +430,11 @@ class Clevr(ContinuousShiftingLoops):
 
         self.num_training = int(num_training)
         self.num_testing = int(num_testing)
-        # num_validation > 0 이면 train/valid/test 3분할 (valid/ 폴더 추가). 0이면 예전 train/test 2분할
+        # num_validation > 0: train/valid/test 3-way split (adds a valid/ folder). 0: the old train/test 2-way split
         self.num_validation = int(num_validation or 0)
         self.split = split or ('train' if train else 'test')
         assert self.split in ('train', 'valid', 'test'), self.split
-        assert self.split != 'valid' or self.num_validation > 0, 'valid split은 num_validation > 0 일 때만 있음'
+        assert self.split != 'valid' or self.num_validation > 0, 'the valid split only exists when num_validation > 0'
 
         self.data_to_ocl = data_to_ocl
         self.name = 'clevr'
@@ -456,7 +456,7 @@ class Clevr(ContinuousShiftingLoops):
                 _check_dataset_config(self.config_path, repr(self))
             else:
                 self.create_config()
-            # 데이터가 불완전하면 예전 완료 파일을 barrier 전에 지워 다른 rank가 먼저 넘어가지 않게 함
+            # if the data is incomplete, delete the old completion file before the barrier so other ranks do not move on first
             if not os.path.exists(last_file) and os.path.exists(done_flag):
                 os.remove(done_flag)
         self._dist_barrier(world_size)
@@ -468,8 +468,8 @@ class Clevr(ContinuousShiftingLoops):
                 print("Sequences of frames completely saved")
             open(done_flag, 'w').close()
         else:
-            # 생성은 1시간 넘게 걸릴 수 있어 NCCL barrier(기본 30분)로 기다리면 타임아웃.
-            # rank 0이 완료 파일을 쓸 때까지 파일 확인으로 기다림 (rank 0이 죽으면 launcher가 같이 종료시킴)
+            # generation can take over an hour, so an NCCL barrier (default 30 min) would time out;
+            # wait by polling for rank 0's completion file instead (if rank 0 dies, the launcher terminates the rest)
             import time
             while not os.path.exists(done_flag):
                 time.sleep(10)
@@ -479,7 +479,7 @@ class Clevr(ContinuousShiftingLoops):
         keys = ['patch_size', 'total_path_length', 'num_training', 'num_testing', 'random_walk_length', 'repeat_twice',
                 'r_norm', 'max_shift', 'world_scale', 'max_tries_num', 'gap', 'in_frame', 'vis_min', 'vis_need',
                 'obj_count_distribution', 'lens', 'spp', 'seed']
-        if self.num_validation > 0:   # 2분할 데이터셋의 config.txt와 그대로 맞도록 3분할일 때만 추가
+        if self.num_validation > 0:   # added only for 3-way splits so config.txt of 2-way datasets stays identical
             keys.insert(keys.index('num_testing'), 'num_validation')
         return ''.join(f'{k}: {getattr(self, k)}\n' for k in keys)
 
@@ -494,9 +494,9 @@ class Clevr(ContinuousShiftingLoops):
                 '--counts', counts]
 
     def _run_blender(self, out, seed, start, num):
-        """[start, start+num) 시퀀스를 num_gen_procs개 Blender 프로세스로 나눠 생성"""
+        """Generate sequences [start, start+num) split over num_gen_procs Blender processes"""
         import subprocess
-        # gpus는 현재 보이는 GPU 기준 번호. 부모 CUDA_VISIBLE_DEVICES가 있으면 실제 GPU 번호로 바꿔 넘김
+        # gpus are indices among the visible GPUs; map them to physical GPU ids if the parent sets CUDA_VISIBLE_DEVICES
         visible = [g for g in os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',') if g.strip()]
         gpus = list(self.gpus) if self.gpus is not None else list(range(max(torch.cuda.device_count(), 1)))
         if visible:
@@ -515,9 +515,9 @@ class Clevr(ContinuousShiftingLoops):
             procs.append((subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT), log))
         try:
             for pr, log in procs:
-                pr.wait()   # Blender는 @@DONE 뒤 종료할 때 segfault가 날 수 있음 (무해). 결과는 meta.json 유무로 확인
+                pr.wait()   # Blender may segfault on exit after @@DONE (harmless); success is checked via meta.json
         finally:
-            # 중단/에러 시 남은 Blender를 끝까지 정리해야 raw 삭제 뒤 png가 다시 생기지 않음
+            # on interruption/error, all remaining Blender processes must be cleaned up so no png reappears after raw is deleted
             for pr, log in procs:
                 if pr.poll() is None:
                     pr.kill()
@@ -531,7 +531,7 @@ class Clevr(ContinuousShiftingLoops):
         return sorted(d for d in os.listdir(out)
                       if d.startswith('seq_') and os.path.isfile(os.path.join(out, d, 'meta.json')))
 
-    # 3분할에서 test는 valid와 같은 seed(seed+1)를 쓰되 시퀀스 번호를 TEST_SI_START부터 써서 겹치지 않게 함
+    # with a 3-way split, test uses the same seed as valid (seed+1) but sequence numbers from TEST_SI_START, so they do not overlap
     TEST_SI_START = 10000
 
     def _split_seed_and_start(self, split):
@@ -539,7 +539,7 @@ class Clevr(ContinuousShiftingLoops):
             return self.seed, 0
         if split == 'test' and self.num_validation > 0:
             return self.seed + 1, self.TEST_SI_START
-        return self.seed + 1, 0   # 2분할의 test, 3분할의 valid
+        return self.seed + 1, 0   # test of a 2-way split, valid of a 3-way split
 
     def generate_dataset(self, num_sets):
         split = self.split
@@ -548,16 +548,16 @@ class Clevr(ContinuousShiftingLoops):
         try:
             self._generate_and_convert(out, split, num_sets, seed, si_start)
         finally:
-            # keep_raw=False면 성공/실패/중단(Ctrl+C) 모두 raw를 지움
+            # keep_raw=False: raw is deleted on success, failure and interruption (Ctrl+C) alike
             if not self.keep_raw:
                 shutil.rmtree(out, ignore_errors=True)
 
     def _generate_and_convert(self, out, split, num_sets, seed, si_start=0, index_offset=0):
-        """Blender 시퀀스 번호 si_start부터 num_sets개를 만들어 {split}/images_{index_offset + i}.pt로 저장.
-        index_offset > 0이면 기존 데이터 뒤에 이어 붙임 (scripts/extend_clevr_dataset.py)"""
+        """Make num_sets Blender sequences starting at sequence number si_start and save them as {split}/images_{index_offset + i}.pt.
+        index_offset > 0 appends after existing data (scripts/extend_clevr_dataset.py)"""
         import json
 
-        # 배치 조건을 못 찾아 건너뛴(@@SKIP) 시퀀스가 있으면 뒤 번호로 채움
+        # sequences skipped because no valid placement was found (@@SKIP) are replaced by later sequence numbers
         nxt = si_start
         for _ in range(10):
             have = len(self._done_seqs(out))
@@ -588,4 +588,4 @@ class Clevr(ContinuousShiftingLoops):
             torch.save(images, os.path.join(self.path, split, f'images_{index_offset + index}.pt'))
             torch.save(vs, os.path.join(self.path, split, f'vs_{index_offset + index}.pt'))
             if not self.keep_raw:
-                shutil.rmtree(d, ignore_errors=True)   # 변환 끝난 시퀀스는 바로 삭제
+                shutil.rmtree(d, ignore_errors=True)   # delete each sequence as soon as it is converted
